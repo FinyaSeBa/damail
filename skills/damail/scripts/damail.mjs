@@ -3,7 +3,7 @@ import { once } from 'node:events';
 import { existsSync, openAsBlob, statSync } from 'node:fs';
 import { chmod, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, posix, resolve } from 'node:path';
 import { stdin, stdout, stderr } from 'node:process';
 import { createInterface } from 'node:readline';
 import { text } from 'node:stream/consumers';
@@ -34,7 +34,7 @@ const help = `DaMail CLI
   msg get <id> [--html]
   msg batch <action> (<id>... | -) [--folder id]
   thread get <threadId> [--html]
-  att pull (<msgId>... | -q query) -o <dir> [--account id] [--dedupe]
+  att pull (<msgId>... | -q query [--account id] [--dedupe]) -o <dir>
 
   draft create (--body text | --body-file path|-) [--mode new|reply|replyAll|forward]
                [--source msgId] [--account id] [--from address] [--subject text]
@@ -81,6 +81,13 @@ function integer(value, name) {
   return n;
 }
 
+function positiveId(value, name, max = Number.MAX_SAFE_INTEGER) {
+  if (value === undefined) return undefined;
+  const n = Number(value);
+  if (!/^[1-9]\d*$/.test(value) || n > max) throw usage(name + ' requires a positive integer id.');
+  return n;
+}
+
 function argsFor(args, options, min = 0, max = min) {
   const { values, positionals } = parseArgs({ args, options: { ...globals, ...options }, strict: true, allowPositionals: true });
   if (values.help) {
@@ -88,6 +95,8 @@ function argsFor(args, options, min = 0, max = min) {
     process.exit(0);
   }
   if (positionals.length < min || positionals.length > max) throw usage('Unexpected or missing arguments. See damail --help.');
+  values.account = positiveId(values.account, '--account', 2_147_483_647);
+  values.folder = positiveId(values.folder, '--folder', 2_147_483_647);
   const maxChars = integer(values['max-chars'], '--max-chars') ?? 20000;
   if (maxChars < 0) throw usage('--max-chars must be non-negative.');
   return { v: values, pos: positionals, fields: values.fields?.split(','), maxChars };
@@ -226,7 +235,7 @@ async function doctor(args) {
   const warnings = [];
   for (const account of accounts) {
     const accountId = account.id;
-    if (account.enabled && account.status !== 'ok') {
+    if (account.enabled && (account.lastError || !['idle', 'syncing', 'connecting'].includes(account.status))) {
       warnings.push({ type: 'account_status', accountId, status: account.status, error: account.lastError });
     }
     if (account.syncSinceDays > 0) {
@@ -296,7 +305,7 @@ async function msgSearch(args) {
 
 async function msgGet(args) {
   const opts = argsFor(args, { html: flag }, 1);
-  const id = integer(opts.pos[0], 'message id');
+  const id = positiveId(opts.pos[0], 'message id');
   const data = await request(await credential(opts.v), 'GET', base + '/messages/' + id + (opts.v.html ? '' : '?format=text'));
   await output(data, opts);
 }
@@ -305,9 +314,9 @@ async function msgBatch(args) {
   const opts = argsFor(args, { folder: str }, 2, Infinity);
   const [action, ...rest] = opts.pos;
   const input = rest[0] === '-' ? (await text(stdin)).trim().split(/[\s,]+/) : rest;
-  const ids = input.map((id) => integer(id, 'message id'));
+  const ids = input.map((id) => positiveId(id, 'message id'));
   const cfg = await credential(opts.v);
-  const folderId = integer(opts.v.folder, '--folder');
+  const folderId = opts.v.folder;
   const batches = [];
   for (let i = 0; i < ids.length; i += 1000) {
     batches.push(await request(cfg, 'POST', base + '/messages/batch', { json: { action, folderId, ids: ids.slice(i, i + 1000) } }));
@@ -324,7 +333,7 @@ async function threadGet(args) {
 
 async function* attachments(cfg, v, ids) {
   const pages = v.query === undefined
-    ? [{ items: [...new Set(ids)].map((id) => ({ id: integer(id, 'message id') })) }]
+    ? [{ items: [...new Set(ids)].map((id) => ({ id })) }]
     : searchPages(cfg, { ...v, include: 'attachments', all: true, max: '0' }, v.query);
   for await (const { items } of pages) {
     for (let message of items) {
@@ -337,10 +346,16 @@ async function* attachments(cfg, v, ids) {
   }
 }
 
+function safeFilename(name) {
+  const safe = (name || '').toWellFormed().replace(/[<>:"/\\|?*\x00-\x1f\x7f-\x9f]|\.\./g, '_')
+    .trim().replace(/[.\s]+$/, '') || 'attachment';
+  return /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9]) *(?:\.|$)/i.test(safe) ? '_' + safe : safe;
+}
+
 async function download(cfg, dir, { messageId, att }, opts) {
   const { index, size } = att;
   try {
-    const filename = (att.filename || 'attachment').toWellFormed().replace(/[\/\\\x00-\x1f\x7f-\x9f]|\.\./g, '_');
+    const filename = safeFilename(att.filename);
     const path = join(dir, [messageId, index, filename].join('_'));
     const skipped = statSync(path, { throwIfNoEntry: false })?.size === size;
     if (!skipped) {
@@ -359,11 +374,15 @@ async function download(cfg, dir, { messageId, att }, opts) {
 async function attPull(args) {
   const opts = argsFor(args, { query: { ...str, short: 'q' }, out: { ...str, short: 'o' }, account: str, dedupe: flag }, 0, Infinity);
   if (!opts.v.out || (opts.v.query === undefined && !opts.pos.length)) throw usage('att pull requires message ids or -q query, and -o dir.');
+  if (opts.pos.length && (opts.v.query !== undefined || opts.v.account || opts.v.dedupe)) {
+    throw usage('Message ids cannot be combined with -q, --account or --dedupe.');
+  }
+  const ids = opts.pos.map((id) => positiveId(id, 'message id'));
   const cfg = await credential(opts.v);
   const dir = resolve(opts.v.out);
   await mkdir(dir, { recursive: true });
   let pending = [];
-  for await (const item of attachments(cfg, opts.v, opts.pos)) {
+  for await (const item of attachments(cfg, opts.v, ids)) {
     pending.push(download(cfg, dir, item, opts));
     if (pending.length === 4) {
       await Promise.all(pending);
@@ -397,7 +416,7 @@ async function draftCreate(args) {
   if (body === undefined) throw usage('draft create requires --body or --body-file.');
   const cfg = await credential(v);
   const json = {
-    mode: v.mode, sourceMessageId: integer(v.source, '--source'), accountId: integer(v.account, '--account'), fromAddress: v.from,
+    mode: v.mode, sourceMessageId: positiveId(v.source, '--source'), accountId: v.account, fromAddress: v.from,
     to: v.to, cc: v.cc, bcc: v.bcc,
     subject: v.subject, body, includeQuote: v['no-quote'] ? false : undefined, followUpDays: integer(v['follow-up-days'], '--follow-up-days'),
   };
@@ -410,7 +429,7 @@ async function draftCreate(args) {
 async function draftAttach(args) {
   const opts = argsFor(args, {}, 2, Infinity);
   const [id, ...files] = opts.pos;
-  const draftId = integer(id, 'draft id');
+  const draftId = positiveId(id, 'draft id');
   const cfg = await credential(opts.v);
   let draft;
   for (const file of files) draft = await attach(cfg, draftId, file);
@@ -419,7 +438,7 @@ async function draftAttach(args) {
 
 async function draftSubmit(args) {
   const opts = argsFor(args, { note: str }, 1);
-  const draft = await submit(await credential(opts.v), integer(opts.pos[0], 'draft id'), opts.v.note);
+  const draft = await submit(await credential(opts.v), positiveId(opts.pos[0], 'draft id'), opts.v.note);
   await output(draft, opts);
 }
 
@@ -430,7 +449,7 @@ function requireYes(v) {
 async function draftSend(args) {
   const opts = argsFor(args, { yes: flag, delay: str, 'send-at': str }, 1);
   requireYes(opts.v);
-  const id = integer(opts.pos[0], 'draft id');
+  const id = positiveId(opts.pos[0], 'draft id');
   const json = { delaySec: integer(opts.v.delay, '--delay'), sendAt: opts.v['send-at'] };
   await output(await request(await credential(opts.v), 'POST', base + '/drafts/' + id + '/send', { json }), opts);
 }
@@ -439,12 +458,17 @@ async function api(args) {
   const opts = argsFor(args, { method: { ...str, short: 'X' }, data: { ...str, short: 'd' }, yes: flag }, 1);
   const { v } = opts;
   const rawPath = opts.pos[0].startsWith('/') ? opts.pos[0] : '/' + opts.pos[0];
-  const route = new URL(rawPath, 'http://localhost');
+  const route = new URL('http://localhost' + rawPath);
   const method = (v.method ?? (v.data === undefined ? 'GET' : 'POST')).toUpperCase();
   // 按规范化后的请求路径判断，支持省略 /api/v1 前缀，且编码斜杠或多余斜杠不影响发送确认。
   const clean = route.pathname.replace(/\/+/g, '/');
   const pathname = /^\/(?:api\/|healthz$|oauth\/|\.well-known\/)/.test(clean) ? clean : base + clean;
-  const decoded = decodeURIComponent(pathname).replace(/\/+/g, '/');
+  let decoded;
+  try {
+    decoded = posix.normalize(decodeURIComponent(pathname));
+  } catch {
+    throw usage('Invalid percent encoding in API path.');
+  }
   if (method !== 'GET' && /\/(?:drafts\/[^/]+\/send|messages\/[^/]+\/unsubscribe)\/?$/.test(decoded)) requireYes(v);
   const cfg = await credential(v);
   let json;

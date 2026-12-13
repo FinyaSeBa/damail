@@ -33,6 +33,7 @@ before(async () => {
   const work = env.accounts.work.id;
   await env.db.update(apiKeys).set({ scopes: [...env.apiKey.row.scopes, 'organize'] }).where(eq(apiKeys.id, env.apiKey.row.id));
   await env.db.update(accounts).set({ enabled: true, status: 'error', aliases: [{ email: 'alias@local.test' }] }).where(eq(accounts.id, work));
+  await env.db.update(accounts).set({ enabled: true, status: 'idle', lastError: null }).where(eq(accounts.id, env.accounts.home.id));
   await env.db.update(messages).set({ htmlBody: '<p>work</p>' }).where(eq(messages.id, env.messages.work.id));
   await env.db.update(messages).set({ textBody: '📝 notes' }).where(eq(messages.id, env.messages.home.id));
   await env.db.insert(folders).values({ accountId: work, path: 'All Mail', name: 'All Mail', specialUse: '\\All', syncEnabled: false, totalCount: 8 });
@@ -48,7 +49,7 @@ before(async () => {
   attachmentId = (await ingestMessage({ accountId: work, folderId: original.folderId, uid: 2, source: mime, flags: [] })).id;
   const message = await env.db.query.messages.findFirst({ where: eq(messages.id, attachmentId) });
   await env.db.update(messages).set({
-    attachments: message!.attachments.map((a) => a.inline ? a : { ...a, filename: '../a\\b\u0001.bin' }),
+    attachments: message!.attachments.map((a) => a.inline ? a : { ...a, filename: '  ../a\\b\u0001<>:"|?*.bin.  ' }),
   }).where(eq(messages.id, attachmentId));
 });
 
@@ -171,6 +172,17 @@ test('search projects each deduplicated row and resumes at the first unwritten r
   assert.deepEqual(rest, { items: rows.slice(1), nextCursor: null });
 });
 
+test('invalid ids and search filters mixed with explicit attachment ids fail before making a request', async () => {
+  const pull = ['att', 'pull', String(attachmentId), '-o', dir];
+  for (const args of [
+    ['msg', 'search', '--account', 'user@local.test'], ['msg', 'search', '--account', '0'],
+    ['msg', 'search', '--folder', 'abc'], ['msg', 'search', '--folder', '2147483648'],
+    ['msg', 'batch', 'move', '1', '--folder=0'], ['draft', 'create', '--body', 'test', '--account=-1'],
+    ['att', 'pull', '-q', 'notes', '-o', dir, '--account', '1.5'],
+    [...pull, '--account', 'user@local.test'], [...pull, '--account', '1'], [...pull, '--dedupe'], [...pull, '-q', 'notes'],
+  ]) failure(await run(args, { vars: { DAMAIL_URL: undefined, DAMAIL_API_KEY: undefined } }), 2, 400);
+});
+
 test('message and thread detail honor HTML selection and text limits', async () => {
   const { id, threadId, textBody, subject } = env.messages.work;
   const args = ['msg', 'get', String(id)];
@@ -197,7 +209,8 @@ test('attachment downloads preserve bytes, skip inline parts and leave existing 
   assert.equal(result.messageId, attachmentId);
   assert.equal(result.skipped, false);
   assert.equal(result.size, content.length);
-  assert.doesNotMatch(result.filename, /\.\.|[\/\\\x00-\x1f]/);
+  assert.doesNotMatch(result.filename, /^\s|\.\.|[<>:"/\\|?*\x00-\x1f]|[.\s]$/);
+  assert.match(result.filename, /\.bin$/);
   assert.equal(result.path, path.join(dest, result.messageId + '_' + result.index + '_' + result.filename));
   assert.deepEqual(await readdir(dest), [path.basename(result.path)]);
   assert.deepEqual(await readFile(result.path), content);
@@ -209,6 +222,19 @@ test('attachment downloads preserve bytes, skip inline parts and leave existing 
   await writeFile(result.path, 'shorter file');
   assert.deepEqual(await json(args), result);
   assert.deepEqual(await readFile(result.path), content);
+});
+
+test('attachment downloads prefix Windows device names, including names with extensions', async (t) => {
+  const { messages } = env.schema;
+  const where = eq(messages.id, attachmentId);
+  const { attachments } = (await env.db.query.messages.findFirst({ where }))!;
+  t.after(async () => { await env.db.update(messages).set({ attachments }).where(where); });
+  for (const filename of ['CON.txt', 'nul', 'Com1.log', 'LPT9']) {
+    await env.db.update(messages).set({ attachments: attachments.map((a) => a.inline ? a : { ...a, filename }) }).where(where);
+    const result = await json(['att', 'pull', String(attachmentId), '-o', dir]);
+    assert.equal(result.filename, '_' + filename);
+    assert.deepEqual(await readFile(result.path), content);
+  }
 });
 
 test('attachment search requests detail even when a truncated preview has no attachments', async () => {
@@ -298,6 +324,12 @@ test('api passes through JSON and raw mail and confirms send and unsubscribe pat
   const send = ['api', '/api/v1/drafts/' + draft.id + '//send?source=cli', '-X', 'post', '-d', '-'];
   assert.match(failure(await run(send), 2, 400).hint, /--yes/);
   assert.match(failure(await run(['api', 'drafts/' + draft.id + '/send', '-X', 'POST']), 2, 400).hint, /--yes/);
+  const draftPath = '/api/v1/drafts/' + draft.id;
+  for (const route of [
+    draftPath + '/send/%2e%2e/send', draftPath + '/x/%2e%2e/send', message + '/x/%2e%2e/unsubscribe',
+    draftPath + '/x%2F%2e%2e%2Fsend', message + '/x%2f..%2f%2e%2funsubscribe',
+  ]) assert.match(failure(await run(['api', route, '-X', 'POST']), 2, 400).hint, /--yes/);
+  assert.match(failure(await run(['api', draftPath + '/%zz', '-X', 'POST']), 2, 400).error, /percent encoding/);
   failure(await run(['api', '/ignored-senders/c%3A%40example.com', '-X', 'DELETE']), 3, 403);
   assert.equal((await json([...send, '--yes'], { input: '{"delaySec":60}' })).status, 'queued');
   await env.db.update(env.schema.messages).set({ listInfo: { http: 'https://example.com/preferences' } }).where(eq(env.schema.messages.id, env.messages.work.id));
