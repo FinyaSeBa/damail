@@ -133,13 +133,14 @@ function encodeCursor(date: Date, id: number) {
 
 function decodeCursor(cursor?: string): { date: string; id: number } | null {
   if (!cursor) return null;
-  const [date, id] = Buffer.from(cursor, 'base64url').toString('utf8').split('|');
-  if (!date || !id || !Number.isSafeInteger(Number(id)) || Number.isNaN(Date.parse(date))) return null;
+  const [date, id, extra] = Buffer.from(cursor, 'base64url').toString('utf8').split('|');
+  if (extra !== undefined || !id || !/^[1-9]\d*$/.test(id) || !Number.isSafeInteger(Number(id))) return null;
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(date) || date.startsWith('0000') || new Date(date).toJSON() !== date) return null;
   return { date, id: Number(id) };
 }
 
 function clampLimit(limit?: number, max = 100) {
-  return Math.min(Math.max(Number(limit) || 30, 1), max);
+  return Math.min(Math.max(Math.trunc(limit ?? 30) || 30, 1), max);
 }
 
 function whereSql(conds: SQL[]) {

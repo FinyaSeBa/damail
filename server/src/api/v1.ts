@@ -120,8 +120,9 @@ const ignoreListRoutes = new Hono<AppEnv>()
   });
 
 function num(v: string | undefined) {
+  if (!v || !/^\d+$/.test(v.trim())) return undefined;
   const n = Number(v);
-  return v && Number.isFinite(n) ? n : undefined;
+  return n > 0 && n <= 2_147_483_647 ? n : undefined;
 }
 
 function contentDisposition(kind: 'inline' | 'attachment', filename: string) {
@@ -246,7 +247,7 @@ export const v1Routes = new Hono<AppEnv>()
     const so = c.req.query('sort');
     const sort = so === 'openRate' || so === 'lastDate' ? so : 'count';
     const order = c.req.query('order') === 'asc' ? 'asc' : 'desc';
-    return c.json(await querySubscriptions(c.var.auth.scope, { days, filter, sort, order, offset: (Math.max(1, page) - 1) * pageSize, limit: pageSize }));
+    return c.json(await querySubscriptions(c.var.auth.scope, { days, filter, sort, order, offset: (page - 1) * pageSize, limit: pageSize }));
   })
   .get('/contacts', async (c) => {
     const q = c.req.query('q')?.trim();
@@ -260,7 +261,7 @@ export const v1Routes = new Hono<AppEnv>()
         ignored: c.req.query('ignored') === '1',
         people: c.req.query('people') === '1',
         sort: sort === 'recent' || sort === 'sent' ? sort : 'count',
-        offset: (Math.max(1, page) - 1) * pageSize,
+        offset: (page - 1) * pageSize,
         limit: pageSize,
       }),
     );

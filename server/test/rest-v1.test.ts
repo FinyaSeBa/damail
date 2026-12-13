@@ -161,11 +161,25 @@ test('contacts retain autocomplete and paginate only visible addresses', async (
   assert.equal(page.items[0].ignored, false);
 });
 
-test('invalid and unsafe cursor ids return the first page in both search modes', async () => {
+test('invalid numeric queries use the defaults', async () => {
+  for (const value of ['1.5', '-1']) {
+    assert.deepEqual(await get('/contacts?page=' + value), []);
+    assert.deepEqual(await get('/contacts?page=1&pageSize=' + value), await get('/contacts?page=1'));
+    assert.deepEqual(await get('/subscriptions?page=' + value), await get('/subscriptions'));
+    assert.deepEqual(await get('/subscriptions?page=1&days=' + value), await get('/subscriptions?page=1'));
+    assert.equal((await get('/messages?limit=' + value)).items.length, 30);
+    assert.equal((await get(`/messages?account=${value}&folder=${value}`)).items.length, 30);
+  }
+});
+
+test('malformed cursors return the first page in both search modes', async () => {
+  const date = '2024-01-01T00:00:00.000Z';
+  const invalid = ['abc', '1.5', '-1', '0', '1|2', String(Number.MAX_SAFE_INTEGER + 1)].map((id) => date + '|' + id);
+  invalid.push('0|1', '2024-02-31T00:00:00.000Z|1', '0000-01-01T00:00:00.000Z|1');
   for (const url of [paging, '/messages?q=subject:paging&limit=2']) {
     const first = await get(url);
-    for (const id of ['abc', '1.5', String(Number.MAX_SAFE_INTEGER + 1)]) {
-      const cursor = Buffer.from('2024-01-01|' + id).toString('base64url');
+    for (const raw of invalid) {
+      const cursor = Buffer.from(raw).toString('base64url');
       assert.deepEqual(await get(url + '&cursor=' + cursor), first);
     }
   }
