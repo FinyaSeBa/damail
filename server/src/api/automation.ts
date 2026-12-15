@@ -39,6 +39,7 @@ import {
   sendToChannel,
 } from '../services/notify.js';
 import { analysisStatus, backfillInsights } from '../services/pipeline.js';
+import { vapidPublicKey } from '../services/webpush.js';
 import { assertRuleScope, createRule, deleteRule, getVisibleRule, listRules, ruleInput, ruleVisible, testRule, updateRule } from '../services/rules.js';
 
 const price = z.number().min(0).max(100_000);
@@ -345,6 +346,8 @@ export const automationAdminRoutes = new Hono<AppEnv>()
     const rows = await db.select().from(channels).orderBy(channels.id);
     return c.json({ items: rows.map(publicChannel), events: eventLabels(), types: CHANNEL_TYPES });
   })
+  // Web Push 客户端（如通过 UnifiedPush 注册的安卓应用）订阅前要先取实例的 VAPID 公钥；第一次调用时生成密钥对
+  .get('/channels/webpush/vapid', async (c) => c.json({ publicKey: await vapidPublicKey() }))
   .post('/channels', async (c) => {
     const data = channelInput.parse(await c.req.json());
     const cfg = parseChannelConfig(data.type, data.config);
@@ -379,7 +382,9 @@ export const automationAdminRoutes = new Hono<AppEnv>()
     const body = await c.req.json();
     const existing = body.id ? await db.query.channels.findFirst({ where: eq(channels.id, Number(body.id)) }) : undefined;
     const type = existing?.type ?? String(body.type);
-    const cfg = parseChannelConfig(type, existing && body.config ? mergeConfig(existing, body.config) : (body.config ?? {}));
+    // 设备注册的渠道（webpush）没有可编辑的字段，编辑时测试不带配置，沿用已保存的
+    const input = existing ? (body.config ? mergeConfig(existing, body.config) : readChannelConfig(existing)) : (body.config ?? {});
+    const cfg = parseChannelConfig(type, input);
     const ch = {
       ...(existing ?? { id: 0, name: 'test', events: [], enabled: true, createdAt: new Date() }),
       type,
