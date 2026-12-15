@@ -484,7 +484,7 @@ export type RuleTestResult = {
 export type Channel = {
   id: number;
   name: string;
-  type: 'bark' | 'wecom' | 'dingtalk' | 'feishu' | 'telegram' | 'webhook';
+  type: 'bark' | 'wecom' | 'dingtalk' | 'feishu' | 'telegram' | 'webhook' | 'webpush';
   config: Record<string, string>;
   events: string[];
   enabled: boolean;
