@@ -102,11 +102,13 @@ The `webpush` channel type is for clients such as UnifiedPush apps, which regist
 
 | Method | Path | Description |
 |---|---|---|
-| GET | `/api/admin/channels/webpush/vapid` | `{"publicKey":"…"}`: the instance's VAPID public key (base64url, 65-byte uncompressed P-256). The key pair is created on the first call; older servers without Web Push answer `404` |
+| GET | `/api/admin/channels/webpush/vapid` | `{"publicKey":"…"}`: the instance's VAPID public key (base64url, 65-byte uncompressed P-256). The key pair is created on the first call |
 | POST | `/api/admin/channels` | `{name, type: "webpush", config: {endpoint, p256dh, auth}, events, enabled}`; returns `201` and the channel |
 | PATCH | `/api/admin/channels/:id` | `{name?, config?, events?, enabled?}`; returns the channel, or `404` if it is gone |
 | DELETE | `/api/admin/channels/:id` | `{"ok":true}`, also when the `id` does not exist |
 | POST | `/api/admin/channels/test` | `{id}` sends a test push to an existing channel; returns `{ok, error?}` |
+
+To find out whether an instance supports it, check that `types` in `GET /api/admin/channels` contains `webpush`. Older versions do not have the vapid route, and unknown GET paths return the web app (HTML), so do not probe the vapid route.
 
 `config` is the subscription, with the same fields as a browser `PushSubscription`:
 

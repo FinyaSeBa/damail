@@ -102,11 +102,13 @@ if (!crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(req.headers['x-da
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/admin/channels/webpush/vapid` | `{"publicKey":"…"}`：实例的 VAPID 公钥（base64url，65 字节未压缩 P-256）。第一次调用时生成密钥对；不支持 Web Push 的旧版本返回 `404` |
+| GET | `/api/admin/channels/webpush/vapid` | `{"publicKey":"…"}`：实例的 VAPID 公钥（base64url，65 字节未压缩 P-256）。第一次调用时生成密钥对 |
 | POST | `/api/admin/channels` | `{name, type: "webpush", config: {endpoint, p256dh, auth}, events, enabled}`，返回 `201` 和渠道 |
 | PATCH | `/api/admin/channels/:id` | `{name?, config?, events?, enabled?}`，返回渠道；渠道不存在时 `404` |
 | DELETE | `/api/admin/channels/:id` | `{"ok":true}`，`id` 不存在时同样返回 |
 | POST | `/api/admin/channels/test` | `{id}` 给已有渠道发一条测试推送，返回 `{ok, error?}` |
+
+判断实例是否支持：看 `GET /api/admin/channels` 返回的 `types` 里有没有 `webpush`。旧版本没有上面的 vapid 接口，而未知的 GET 路径会返回网页（HTML），不要用请求 vapid 接口来试探。
 
 `config` 是订阅信息，和浏览器 `PushSubscription` 的字段一致：
 
