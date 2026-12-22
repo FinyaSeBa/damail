@@ -191,27 +191,93 @@ export async function listThreads(opts: ListOptions & { group?: 'thread' | 'mess
   const limit = clampLimit(opts.limit);
   const cursor = decodeCursor(opts.cursor);
   const conds = await buildFilters(opts);
-  // 全部邮箱视图：同一封邮件收到多个邮箱时合成一条，单个邮箱、单个文件夹里照旧各显示各的。
-  // 一个会话的最新一封也出现在另一个邮箱的会话里，就并进那个会话（比如汇总邮箱那边后来多了一封回复）；
-  // 两边互相包含（最新一封是同一封）时留邮件多的那个。被并进去的会话放进 copy_threads
-  const merge = !opts.accountId && !opts.folderId;
+  // 有关键词时走全文索引，先找出全部匹配再分组；其他情况从新到旧分批取，不用每次都给全部邮件分组
+  const byKeyword = parseSearchQuery(opts.q).terms.length > 0;
+  const rows = await runSearch(Boolean(opts.q), (conn) =>
+    byKeyword ? groupThreads(conn, opts, conds, { cursor, limit: limit + 1 }) : recentThreads(conn, opts, conds, cursor, limit + 1),
+  );
 
-  const result = await runSearch(Boolean(opts.q), (conn) => conn.execute<{
-    thread_id: string;
-    last_date: Date;
-    latest_id: string;
-    match_count: string;
-    copy_threads?: string[];
-  }>(sql`
+  const page = rows.slice(0, limit);
+  if (!page.length) return { items: [], nextCursor: null };
+  const items = await hydrateThreads(page, opts.scope);
+  const last = page[page.length - 1]!;
+  return { items, nextCursor: rows.length > limit ? encodeCursor(new Date(last.last_date), Number(last.latest_id)) : null };
+}
+
+type Conn = Parameters<Parameters<typeof runSearch>[1]>[0];
+type Cursor = { date: string; id: number };
+type ThreadRow = { thread_id: string; last_date: Date; latest_id: string; match_count: string; copy_threads?: string[] };
+
+/** 全部邮箱视图才合并不同邮箱里的同一封邮件；单个邮箱、单个文件夹里照旧各显示各的 */
+const mergesCopies = (opts: ListOptions) => !opts.accountId && !opts.folderId;
+
+const matchedFrom = sql`FROM ${messages}
+      JOIN ${folders} ON ${folders.id} = ${messages.folderId}
+      JOIN ${accounts} ON ${accounts.id} = ${messages.accountId}
+      LEFT JOIN ${messageInsights} ON ${messageInsights.messageId} = ${messages.id}`;
+
+/**
+ * 从 cursor 往前取最近的 want 个会话。按时间倒序一批批取匹配的邮件：最新一封落在这一批里的会话，这一批里一定都有，
+ * 所以每批只需要给这些会话分组。被合并掉的会话不占位置，不够时接着取更早的一批。
+ */
+async function recentThreads(conn: Conn, opts: ListOptions, conds: SQL[], cursor: Cursor | null, want: number): Promise<ThreadRow[]> {
+  const out: ThreadRow[] = [];
+  for (let size = want * 4; ; size = Math.min(size * 4, 5000)) {
+    const before = cursor
+      ? [sql`${messages.date} <= ${cursor.date}::timestamptz`, sql`(${messages.date}, ${messages.id}) < (${cursor.date}::timestamptz, ${cursor.id}::bigint)`]
+      : [];
+    // NULLS LAST 和索引的顺序一致，才能沿索引取到够数就停
+    const { rows: batch } = await conn.execute<{ id: string; thread_id: string; date: Date }>(sql`
+      SELECT ${messages.id} AS id, ${messages.threadId} AS thread_id, ${messages.date} AS date
+      ${matchedFrom}
+      ${whereSql([...conds, ...before])}
+      ORDER BY ${messages.date} DESC NULLS LAST, ${messages.id} DESC
+      LIMIT ${size}
+    `);
+    if (!batch.length) return out;
+    const threadIds = [...new Set(batch.map((r) => r.thread_id))];
+    out.push(...(await groupThreads(conn, opts, conds, { cursor, limit: want - out.length, threadIds })));
+    if (out.length >= want || batch.length < size) return out;
+    const last = batch[batch.length - 1]!;
+    cursor = { date: new Date(last.date).toISOString(), id: Number(last.id) };
+  }
+}
+
+/**
+ * 把匹配的邮件按会话分组，按最新一封排序。给了 threadIds 时只返回这些会话，结果和全部分组后再挑出它们一样。
+ *
+ * 全部邮箱视图：同一封邮件收到多个邮箱时合成一条。一个会话的最新一封也出现在另一个邮箱的会话里，
+ * 就并进那个会话（比如汇总邮箱那边后来多了一封回复）；两边互相包含（最新一封是同一封）时留邮件多的那个。
+ * 被并进去的会话放进 copy_threads
+ */
+async function groupThreads(
+  conn: Conn,
+  opts: ListOptions,
+  conds: SQL[],
+  { cursor, limit, threadIds }: { cursor: Cursor | null; limit: number; threadIds?: string[] },
+): Promise<ThreadRow[]> {
+  const merge = mergesCopies(opts);
+  const wanted = sql`${sql.param(threadIds ?? [])}::text[]`;
+  // 会不会合并只取决于含有同一封邮件的会话，把它们也算进来
+  const related = sql`(
+        SELECT unnest(${wanted})
+        UNION
+        SELECT o.thread_id FROM messages c JOIN messages o ON o.message_id = c.message_id AND o.account_id <> c.account_id
+        WHERE c.thread_id = ANY(${wanted})
+      )`;
+  const inThreads = !threadIds ? [] : [merge ? sql`${messages.threadId} IN ${related}` : sql`${messages.threadId} = ANY(${wanted})`];
+  const page = [
+    ...(cursor ? [sql`(last_date, latest_id) < (${cursor.date}::timestamptz, ${cursor.id}::bigint)`] : []),
+    ...(threadIds && merge ? [sql`thread_id = ANY(${wanted})`] : []),
+  ];
+
+  const result = await conn.execute<ThreadRow>(sql`
     WITH matched AS (
       SELECT ${messages.id} AS id, ${messages.threadId} AS thread_id, ${messages.date} AS date${
         merge ? sql`, ${messages.accountId} AS account_id, ${sameMailKey(sql`${messages}`, sql`${messages.id}::text`)} AS mail_key` : sql``
       }
-      FROM ${messages}
-      JOIN ${folders} ON ${folders.id} = ${messages.folderId}
-      JOIN ${accounts} ON ${accounts.id} = ${messages.accountId}
-      LEFT JOIN ${messageInsights} ON ${messageInsights.messageId} = ${messages.id}
-      ${whereSql(conds)}
+      ${matchedFrom}
+      ${whereSql([...conds, ...inThreads])}
     ), grouped AS (
       SELECT thread_id, max(date) AS last_date,
              (array_agg(id ORDER BY date DESC, id DESC))[1] AS latest_id,
@@ -244,17 +310,11 @@ export async function listThreads(opts: ListOptions & { group?: 'thread' | 'mess
         : sql`
     SELECT * FROM grouped`
     }
-    ${cursor ? sql`WHERE (last_date, latest_id) < (${cursor.date}::timestamptz, ${cursor.id}::bigint)` : sql``}
+    ${whereSql(page)}
     ORDER BY last_date DESC, latest_id DESC
-    LIMIT ${limit + 1}
-  `));
-
-  const rows = result.rows.slice(0, limit);
-  const hasMore = result.rows.length > limit;
-  if (!rows.length) return { items: [], nextCursor: null };
-  const items = await hydrateThreads(rows, opts.scope);
-  const last = rows[rows.length - 1]!;
-  return { items, nextCursor: hasMore ? encodeCursor(new Date(last.last_date), Number(last.latest_id)) : null };
+    LIMIT ${limit}
+  `);
+  return result.rows;
 }
 
 /**
@@ -389,7 +449,7 @@ async function messagePage(opts: ListOptions, limit: number) {
     .innerJoin(accounts, eq(accounts.id, messages.accountId))
     .leftJoin(messageInsights, eq(messageInsights.messageId, messages.id))
     .where(and(...conds))
-    .orderBy(sql`${messages.date} DESC, ${messages.id} DESC`)
+    .orderBy(sql`${messages.date} DESC NULLS LAST, ${messages.id} DESC`)
     .limit(limit + 1));
 
   const page = rows.slice(0, limit);
