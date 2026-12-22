@@ -178,6 +178,8 @@ export const folders = pgTable(
     delimiter: text(),
     specialUse: text(),
     syncEnabled: boolean().notNull().default(false),
+    // 只用于 Gmail 的「所有邮件」：不同步整个文件夹，只同步其中已归档的邮件
+    syncArchived: boolean().notNull().default(false),
     uidValidity: bigint({ mode: 'bigint' }),
     lastUid: bigint({ mode: 'number' }).notNull().default(0),
     highestModseq: bigint({ mode: 'bigint' }),
@@ -233,6 +235,8 @@ export const messages = pgTable(
     answered: boolean().notNull().default(false),
     size: integer().notNull().default(0),
     truncated: boolean().notNull().default(false),
+    // Gmail 没有归档文件夹，已归档的邮件在「所有邮件」里，靠这个标记区分
+    archived: boolean().notNull().default(false),
     rawPath: text(),
     // null 表示还没解析（旧邮件由后台补算）
     listInfo: jsonb().$type<ListInfo>(),

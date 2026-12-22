@@ -74,9 +74,12 @@ export type Folder = {
   delimiter: string | null;
   specialUse: string | null;
   syncEnabled: boolean;
+  /** Gmail 的「所有邮件」只同步其中已归档的邮件 */
+  syncArchived: boolean;
   totalCount: number;
   unreadCount: number;
   localCount: number;
+  archivedCount: number;
   lastSyncAt: string | null;
 };
 

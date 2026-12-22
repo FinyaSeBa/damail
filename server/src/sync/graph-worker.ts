@@ -7,6 +7,7 @@ import { readCapped } from '../lib/read-capped.js';
 import { ingestMessage } from '../services/ingest.js';
 import { isReauthRequired } from '../services/oauth.js';
 import { isRecentMessage, onNewMessage } from '../services/pipeline.js';
+import { movedSince, moveMark } from '../lib/moving.js';
 import { describeGraphError, graphBatch, graphFetch, graphJson, GraphError } from './graph.js';
 import { arrivalPolicy, type SyncPhase, isDefaultSynced, nextUid, StatusReporter } from './status.js';
 import { isMessageDataError } from '../lib/db-errors.js';
@@ -243,7 +244,7 @@ export class GraphWorker {
         if (item['@removed']) {
           const res = await db
             .delete(messages)
-            .where(and(eq(messages.accountId, this.accountId), eq(messages.folderId, folder.id), eq(messages.remoteId, item.id)));
+            .where(and(eq(messages.accountId, this.accountId), eq(messages.folderId, folder.id), eq(messages.remoteId, item.id), notInArray(messages.id, movedSince(moveMark()))));
           changed += res.rowCount ?? 0;
           continue;
         }

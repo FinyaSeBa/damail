@@ -97,7 +97,7 @@ async function body(c: { req: { json: () => Promise<unknown> } }) {
   return c.req.json().catch(() => ({}));
 }
 
-const VIEWS = new Set<View>(['inbox', 'important', 'sent', 'junk', 'starred', 'unread', 'all', 'risky']);
+const VIEWS = new Set<View>(['inbox', 'important', 'sent', 'junk', 'starred', 'unread', 'all', 'risky', 'archive']);
 // 等回复是按会话算的，只给会话列表用
 const THREAD_VIEWS = new Set<View>([...VIEWS, 'waiting']);
 

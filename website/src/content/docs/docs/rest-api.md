@@ -13,7 +13,7 @@ When a budget is exhausted, semantic search, translation and reanalysis requests
 
 ## Mail
 
-The `view` parameter accepts `inbox`, `important`, `unread`, `starred`, `sent`, `junk`, `risky` and `all`. The threads endpoint also supports `waiting` for conversations awaiting a reply.
+The `view` parameter accepts `inbox`, `important`, `unread`, `starred`, `sent`, `archive`, `junk`, `risky` and `all`. The threads endpoint also supports `waiting` for conversations awaiting a reply.
 
 | Method | Path | Description |
 |---|---|---|

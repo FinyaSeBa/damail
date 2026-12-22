@@ -8,14 +8,19 @@ import { proxyUrlById } from '../services/proxy.js';
 import { bus, newMessagesEvent } from '../lib/events.js';
 import { ingestMessage } from '../services/ingest.js';
 import { isRecentMessage, onNewMessage } from '../services/pipeline.js';
+import { movedSince, moveMark } from '../lib/moving.js';
 import { createImapClient, describeImapError, fillSpecialUse } from './imap.js';
-import { arrivalPolicy, type SyncPhase, isDefaultSynced, refreshUnread, StatusReporter } from './status.js';
+import { arrivalPolicy, type SyncPhase, isDefaultSynced, isGmailAllMail, refreshUnread, StatusReporter } from './status.js';
 import { L } from '../i18n/index.js';
 import { isMessageDataError } from '../lib/db-errors.js';
 
 const BATCH = 25;
 const TRUNCATED_BYTES = 2 * 1024 * 1024;
 const FLAG_WINDOW = 500;
+/** Gmail 的归档搜索会带上自己发出的邮件，这里去掉 */
+const ARCHIVED_QUERY = 'in:archive -in:sent';
+/** 查询服务器之后移动过的邮件，查询结果对它们已经不准 */
+const notMovedSince = (mark: number) => sql`${messages.id} <> ALL(${sql.param(movedSince(mark))}::int[])`;
 // 垃圾邮件没有 IDLE 推送，每分钟用 STATUS 看一眼（验证码常被误判进垃圾邮件，不能等 pollInterval）
 const JUNK_POLL_MS = 60_000;
 
@@ -201,6 +206,7 @@ export class AccountWorker {
     for (const folder of list.filter((f) => f.syncEnabled)) {
       await this.syncFolder(client, folder, true);
     }
+    await this.syncArchived(client);
     await this.selectInbox(client);
   }
 
@@ -209,7 +215,9 @@ export class AccountWorker {
     const inbox = await db.query.folders.findFirst({
       where: and(eq(folders.accountId, this.accountId), eq(folders.path, this.inboxPath)),
     });
-    if (inbox?.syncEnabled) await this.syncFolder(client, inbox, true);
+    const removed = inbox?.syncEnabled ? await this.syncFolder(client, inbox, true) : 0;
+    // 收件箱里少了邮件，可能是在别处归档了，不用等下一轮全量同步
+    if (removed) await this.syncArchived(client);
     const junk = await this.junkWithNewMail(client);
     if (junk) await this.syncFolder(client, junk, false);
     await this.selectInbox(client);
@@ -239,7 +247,13 @@ export class AccountWorker {
   /** 让连接停在 INBOX 上，imapflow 空闲时会自动发 IDLE */
   private async selectInbox(client: ImapFlow) {
     const lock = await client.getMailboxLock(this.inboxPath, { readOnly: true });
+    const exists = (client.mailbox as MailboxObject).exists;
     lock.release();
+    // 选中其他文件夹期间收不到收件箱的推送，数量变了就再同步一次，不用等下一轮
+    const inbox = await db.query.folders.findFirst({
+      where: and(eq(folders.accountId, this.accountId), eq(folders.path, this.inboxPath)),
+    });
+    if (inbox?.syncEnabled && inbox.totalCount !== exists) this.requestSync('inbox');
   }
 
   private async refreshFolders(client: ImapFlow): Promise<Folder[]> {
@@ -270,7 +284,9 @@ export class AccountWorker {
     return db.query.folders.findMany({ where: eq(folders.accountId, this.accountId) });
   }
 
-  private async syncFolder(client: ImapFlow, folder: Folder, reconcile: boolean) {
+  /** 返回这次删掉的本地邮件数（服务器上已删除或移走的） */
+  private async syncFolder(client: ImapFlow, folder: Folder, reconcile: boolean): Promise<number> {
+    let removed = 0;
     const lock = await client.getMailboxLock(folder.path, { readOnly: true });
     try {
       const mb = client.mailbox as MailboxObject;
@@ -321,7 +337,8 @@ export class AccountWorker {
       const hasLocal = await db.$count(messages, eq(messages.folderId, folder.id));
       if (hasLocal) {
         await this.syncFlags(client, folder, mb, modseq);
-        if (reconcile) await this.reconcileDeletions(client, folder);
+        if (reconcile) removed = await this.reconcileDeletions(client, folder);
+        if (isGmailAllMail(folder)) await this.markArchived(client, folder);
       }
 
       const unread = await db.$count(messages, and(eq(messages.folderId, folder.id), eq(messages.seen, false)));
@@ -338,9 +355,73 @@ export class AccountWorker {
         .where(eq(folders.id, folder.id));
       // 刚选中的文件夹 uidNext 是准的
       if (folder.specialUse === '\\Junk') this.junkUidNext = mb.uidNext;
+      return removed;
     } finally {
       lock.release();
     }
+  }
+
+  /**
+   * Gmail 只同步已归档的邮件，不下载整个「所有邮件」。邮件归档时在「所有邮件」里 UID 不变，按 UID 增量发现不了，
+   * 所以每次都向服务器搜索。不改 lastUid，以后开启整个文件夹的同步时照常从头补齐
+   */
+  private async syncArchived(client: ImapFlow) {
+    const list = await db.query.folders.findMany({ where: and(eq(folders.accountId, this.accountId), eq(folders.syncArchived, true)) });
+    // 整个文件夹已经在同步时，由 syncFolder 标记
+    const folder = list.find((f) => !f.syncEnabled && isGmailAllMail(f));
+    if (!folder || !client.capabilities.has('X-GM-EXT-1')) return;
+    const lock = await client.getMailboxLock(folder.path, { readOnly: true });
+    try {
+      const mb = client.mailbox as MailboxObject;
+      const rebuilt = folder.uidValidity !== null && folder.uidValidity !== mb.uidValidity;
+      if (rebuilt) await db.delete(messages).where(eq(messages.folderId, folder.id));
+
+      const since = this.syncDays === 0 ? {} : { since: new Date(Date.now() - this.syncDays * 86400_000) };
+      const uids = await client.search({ gmraw: ARCHIVED_QUERY, ...since }, { uid: true });
+      if (!uids) {
+        console.warn(`[sync:${this.accountId}] ${folder.path}: 服务器拒绝搜索，跳过本次归档邮件同步`);
+        return;
+      }
+      const local = await db.select({ uid: messages.uid }).from(messages).where(eq(messages.folderId, folder.id));
+      const have = new Set(local.map((r) => r.uid));
+      if (!(await this.downloadNew(client, folder, uids.filter((u) => !have.has(u)), 'incremental'))) return;
+
+      if (have.size && !rebuilt) await this.syncFlags(client, folder, mb, folder.highestModseq);
+      await this.markArchived(client, folder);
+      await db
+        .update(folders)
+        .set({
+          uidValidity: mb.uidValidity,
+          ...(rebuilt ? { lastUid: 0 } : {}),
+          highestModseq: mb.highestModseq ?? null,
+          totalCount: mb.exists,
+          lastSyncAt: new Date(),
+        })
+        .where(eq(folders.id, folder.id));
+      await refreshUnread([folder.id]);
+    } finally {
+      lock.release();
+    }
+  }
+
+  /** 按服务器的搜索结果更新归档标记。只同步已归档的邮件时，移回收件箱或删除的直接去掉本地这份 */
+  private async markArchived(client: ImapFlow, folder: Folder) {
+    const [{ min } = { min: null }] = await db
+      .select({ min: sql<number | null>`min(${messages.uid})` })
+      .from(messages)
+      .where(eq(messages.folderId, folder.id));
+    if (min === null || !client.capabilities.has('X-GM-EXT-1')) return;
+    // 不限时间范围：同步过的邮件变旧以后仍然是已归档
+    const mark = moveMark();
+    const uids = await client.search({ uid: `${min}:*`, gmraw: ARCHIVED_QUERY }, { uid: true });
+    // 服务器拒绝搜索不代表没有已归档的邮件，保持现状
+    if (!uids) return;
+    const inFolder = eq(messages.folderId, folder.id);
+    const isArchived = sql`${messages.uid} = ANY(${sql.param(uids)}::bigint[])`;
+    const added = await db.update(messages).set({ archived: true }).where(and(inFolder, eq(messages.archived, false), isArchived));
+    const gone = and(inFolder, eq(messages.archived, true), sql`NOT ${isArchived}`);
+    const dropped = folder.syncEnabled ? await db.update(messages).set({ archived: false }).where(gone) : await db.delete(messages).where(and(gone, notMovedSince(mark)));
+    if (added.rowCount || dropped.rowCount) bus.publish({ type: 'messages.updated', accountId: this.accountId, folderId: folder.id });
   }
 
   private syncDays = 90;
@@ -458,17 +539,18 @@ export class AccountWorker {
   }
 
   /** 删除检测：本地 UID 中服务器已不存在的，视为已删除/移走 */
-  private async reconcileDeletions(client: ImapFlow, folder: Folder) {
+  private async reconcileDeletions(client: ImapFlow, folder: Folder): Promise<number> {
     const [{ min } = { min: null }] = await db
       .select({ min: sql<number | null>`min(${messages.uid})` })
       .from(messages)
       .where(eq(messages.folderId, folder.id));
-    if (min === null) return;
+    if (min === null) return 0;
+    const mark = moveMark();
     const serverUids = await client.search({ uid: `${min}:*` }, { uid: true });
     // 服务器拒绝搜索（NO / BAD）时 imapflow 返回 false，不代表文件夹是空的：跳过这次检测，否则会删光本地邮件，且游标不回退、不会再下载
     if (!serverUids) {
       console.warn(`[sync:${this.accountId}] ${folder.path}: 服务器拒绝搜索，跳过本次删除检测`);
-      return;
+      return 0;
     }
     const res = await db
       .delete(messages)
@@ -478,9 +560,11 @@ export class AccountWorker {
           gte(messages.uid, Number(min)),
           // 以单个数组参数传入，避免 UID 很多时超出 PG 参数上限
           sql`${messages.uid} <> ALL(${sql.param(serverUids)}::bigint[])`,
+          notMovedSince(mark),
         ),
       );
     if (res.rowCount) bus.publish({ type: 'messages.updated', accountId: this.accountId, folderId: folder.id });
+    return res.rowCount ?? 0;
   }
 
 }

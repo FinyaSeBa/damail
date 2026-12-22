@@ -13,6 +13,9 @@ type Options<T> = {
 // Gmail 放系统文件夹的容器，没有意义，不显示成一层
 const GMAIL_ROOT = /^\[(Gmail|Google Mail)\]$/;
 
+/** Gmail 的「所有邮件」：Gmail 归档只是去掉收件箱标签，归档的邮件都在这里 */
+export const isGmailAllMail = (f: { path: string; specialUse: string | null }) => f.specialUse === '\\All' && /^\[(Gmail|Google Mail)\]\//.test(f.path);
+
 /** 汇总文件夹（所有邮件、已加星标、Gmail 的「重要」）里的邮件都是其他文件夹里的副本，批量开启同步时跳过，和服务器端一致 */
 export const isAggregateFolder = (f: FolderSource) =>
   f.specialUse ? f.specialUse === '\\All' || f.specialUse === '\\Flagged' : /^\[(Gmail|Google Mail)\]\//.test(f.path);
@@ -86,3 +89,24 @@ export function flattenFolderTree<T>(tree: readonly FolderNode<T>[], keep: (f: T
     return children.length || (node.folder && keep(node.folder)) ? [{ node, depth }, ...children] : [];
   });
 }
+
+type ArchiveFolder = { accountId: number; path: string; specialUse: string | null; syncEnabled: boolean; syncArchived: boolean };
+
+/** 邮箱里存放归档邮件的文件夹。gmail 为 true 时是「所有邮件」，归档邮件只是其中一部分 */
+export type ArchiveSource<A, F> = { account: A; folder: F; gmail: boolean; synced: boolean };
+
+/** 找出每个邮箱的归档文件夹，以及归档邮件有没有开启同步。没有归档文件夹的邮箱不算 */
+export function archiveSources<A extends { id: number; enabled: boolean }, F extends ArchiveFolder>(accounts: readonly A[], folders: readonly F[]): ArchiveSource<A, F>[] {
+  return accounts
+    .filter((a) => a.enabled)
+    .flatMap((account): ArchiveSource<A, F>[] => {
+      const own = folders.filter((f) => f.accountId === account.id);
+      const archive = own.find((f) => f.specialUse === '\\Archive');
+      if (archive) return [{ account, folder: archive, gmail: false, synced: archive.syncEnabled }];
+      const all = own.find(isGmailAllMail);
+      return all ? [{ account, folder: all, gmail: true, synced: all.syncEnabled || all.syncArchived }] : [];
+    });
+}
+
+/** 开启归档同步要改的开关 */
+export const archiveSyncPatch = (s: { gmail: boolean }) => (s.gmail ? { syncArchived: true } : { syncEnabled: true });
