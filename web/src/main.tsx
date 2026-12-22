@@ -10,6 +10,7 @@ import { createRoot } from 'react-dom/client';
 import { BrowserRouter } from 'react-router';
 import { App } from './App';
 import { useLocale } from './i18n';
+import { addStartupImages } from './lib/splash';
 import { BORDER_TOKENS, RADIUS, useAccent, useBorder, useComponentSize, useDarkMode, useMotion, useRadius } from './lib/theme';
 import './styles.css';
 import './styles/mobile-foundation.css';
@@ -84,6 +85,8 @@ function Root() {
     </XProvider>
   );
 }
+
+addStartupImages();
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
