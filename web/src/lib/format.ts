@@ -2,6 +2,7 @@ import dayjs from 'dayjs';
 import relativeTime from 'dayjs/plugin/relativeTime';
 import type { Address } from '../api';
 import { intlLocale, t } from '../i18n';
+import { buildFolderTree, type FolderSource } from './folderTree';
 
 // dayjs 的语言跟着界面语言切换（见 i18n/index.ts）
 dayjs.extend(relativeTime);
@@ -91,6 +92,9 @@ const folderRank = (f: FolderLike) => {
 export function sortFolders<T extends FolderLike>(list: T[]): T[] {
   return [...list].sort((a, b) => folderRank(a) - folderRank(b) || folderLabel(a).localeCompare(folderLabel(b), intlLocale()));
 }
+
+/** 按服务器上的层级排成树，每一层的顺序和 sortFolders 一致 */
+export const folderTree = <T extends FolderSource>(list: T[]) => buildFolderTree(list, { label: folderLabel, rank: folderRank, locale: intlLocale() });
 
 /** 定时发送时间：今天 / 明天 / 日期 + 时刻 */
 export function formatSendAt(at: string | Date) {

@@ -61,6 +61,11 @@ const accountInput = z.object({
   enabled: z.boolean().default(true),
 });
 
+// 汇总文件夹里的邮件都是其他文件夹里的副本，批量开启时跳过。
+// Gmail 的「重要」没有识别出用途，但 [Gmail] 下面除了系统文件夹只有它
+const isAggregate = sql`(coalesce(${folders.specialUse}, '') IN ('\\All', '\\Flagged')
+  OR (${folders.specialUse} IS NULL AND ${folders.path} ~ '^\\[(Gmail|Google Mail)\\]/'))`;
+
 const API_SCOPES = ['read', 'organize', 'draft', 'send', 'automation'] as const;
 
 const accountUpdate = accountInput.partial().extend({
@@ -270,6 +275,25 @@ export const adminRoutes = new Hono<AppEnv>()
     }
     syncEngine.syncNow(Number(c.req.param('id')));
     return c.json({ ok: true });
+  })
+  // 一次开启该邮箱的全部文件夹
+  .post('/accounts/:id/folders/enable-all', async (c) => {
+    const id = Number(c.req.param('id'));
+    const account = await db.query.accounts.findFirst({ where: eq(accounts.id, id), columns: { id: true } });
+    if (!account) return c.json({ error: 'not found' }, 404);
+    const rows = await db
+      .update(folders)
+      .set({ syncEnabled: true })
+      .where(
+        and(
+          eq(folders.accountId, id),
+          eq(folders.syncEnabled, false),
+          sql`NOT ${isAggregate}`,
+        ),
+      )
+      .returning({ id: folders.id });
+    if (rows.length) syncEngine.syncNow(id);
+    return c.json({ enabled: rows.length });
   })
   .patch('/folders/:id', async (c) => {
     const id = Number(c.req.param('id'));

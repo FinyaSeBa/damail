@@ -70,6 +70,7 @@ export type Folder = {
   accountId: number;
   path: string;
   name: string;
+  delimiter: string | null;
   specialUse: string | null;
   syncEnabled: boolean;
   totalCount: number;

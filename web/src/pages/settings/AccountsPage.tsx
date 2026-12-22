@@ -8,7 +8,8 @@ import { useSearchParams } from 'react-router';
 import { api, type Account, type AccountSummary, type Folder } from '../../api';
 import { useAccounts, useFolders } from '../../hooks/data';
 import { useIsMobile } from '../../hooks/viewport';
-import { folderLabel, fromNow, sortFolders } from '../../lib/format';
+import { folderTree, fromNow } from '../../lib/format';
+import { isAggregateFolder, type FolderNode } from '../../lib/folderTree';
 import { AccountForm, minutes, useSyncDefaults } from './AccountForm';
 import { oauthProviderOf, startOAuth, useOAuthChannel } from './OAuth';
 import { TableFill } from '../../components/TableFill';
@@ -26,12 +27,19 @@ const STATUS_COLOR: Record<AccountSummary['status'], string> = {
 // 窄列的表头不折行
 const noWrap = () => ({ style: { whiteSpace: 'nowrap' as const } });
 
+type FolderRow = Omit<FolderNode<Folder>, 'children'> & { children?: FolderRow[] };
+
+// 没有下级的不能带空的 children，否则 Table 会显示展开按钮
+const folderRows = (nodes: FolderNode<Folder>[]): FolderRow[] =>
+  nodes.map(({ children, ...n }) => (children.length ? { ...n, children: folderRows(children) } : n));
+
 function FoldersDrawer({ account, onClose }: { account: Account | null; onClose: () => void }) {
   const { message } = App.useApp();
   const qc = useQueryClient();
   const isMobile = useIsMobile();
   const folders = useFolders();
-  const list = sortFolders((folders.data ?? []).filter((f) => f.accountId === account?.id));
+  const [enabling, setEnabling] = useState(false);
+  const list = (folders.data ?? []).filter((f) => f.accountId === account?.id);
 
   const toggle = async (f: Folder, syncEnabled: boolean) => {
     try {
@@ -42,23 +50,56 @@ function FoldersDrawer({ account, onClose }: { account: Account | null; onClose:
     }
   };
 
+  const enableAll = async () => {
+    setEnabling(true);
+    try {
+      const { enabled } = await api<{ enabled: number }>(`/api/admin/accounts/${account!.id}/folders/enable-all`, { method: 'POST' });
+      message.success(t.accounts.enabledCount(enabled));
+      await qc.invalidateQueries({ queryKey: ['folders'] });
+    } catch (e) {
+      message.error((e as Error).message);
+    } finally {
+      setEnabling(false);
+    }
+  };
+
   return (
-    <Drawer open={!!account} onClose={onClose} title={t.accounts.foldersTitle(account?.email ?? '')} size={isMobile ? '100%' : 480}>
+    <Drawer
+      open={!!account}
+      onClose={onClose}
+      title={t.accounts.foldersTitle(account?.email ?? '')}
+      size={isMobile ? '100%' : 480}
+      extra={
+        <Popconfirm
+          title={t.accounts.enableAllTitle}
+          description={<div style={{ maxWidth: 280 }}>{t.accounts.enableAllDesc}</div>}
+          placement="bottomRight"
+          onConfirm={enableAll}
+        >
+          <Button size="small" loading={enabling} disabled={!list.some((f) => !f.syncEnabled && !isAggregateFolder(f))}>
+            {t.accounts.enableAll}
+          </Button>
+        </Popconfirm>
+      }
+    >
       <Typography.Paragraph type="secondary">{t.accounts.foldersHint}</Typography.Paragraph>
-      <Table<Folder>
-        rowKey="id"
+      <Table<FolderRow>
+        // 默认展开只在首次渲染时生效，换邮箱要重新挂载
+        key={account?.id}
+        rowKey="key"
         bordered
         size="small"
         pagination={false}
         scroll={{ x: 320 }}
-        dataSource={list}
+        dataSource={folderRows(folderTree(list))}
+        expandable={{ defaultExpandAllRows: true }}
         columns={[
-          { title: t.accounts.folder, render: (_, f) => folderLabel(f), ellipsis: true },
-          { title: t.accounts.messageCount, dataIndex: 'totalCount', width: 80 },
+          { title: t.accounts.folder, dataIndex: 'name', ellipsis: true },
+          { title: t.accounts.messageCount, render: (_, { folder: f }) => f?.totalCount, width: 80 },
           {
             title: t.accounts.sync,
             width: 70,
-            render: (_, f) => <Switch size="small" checked={f.syncEnabled} onChange={(v) => toggle(f, v)} />,
+            render: (_, { folder: f }) => f && <Switch size="small" checked={f.syncEnabled} onChange={(v) => toggle(f, v)} />,
           },
         ]}
       />

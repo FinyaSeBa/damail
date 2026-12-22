@@ -19,7 +19,7 @@ AI 预算用尽后，需要调用模型的语义搜索、翻译和重新分析�
 |---|---|---|
 | GET | `/api/v1/me` | 当前凭证的 `kind`（`apiKey` 或 `session`）、`scopes`、`accountIds`（`null` 表示全部邮箱）。API Key 另带审计用的 `keyId` |
 | GET | `/api/v1/accounts` | 邮箱列表、状态、未读数和历史同步窗口 `syncSinceDays`（0 表示全部历史） |
-| GET | `/api/v1/folders?account=` | 文件夹、远端 `totalCount`、本地 `localCount`、用途 `specialUse` 和同步开关 `syncEnabled` |
+| GET | `/api/v1/folders?account=` | 文件夹、远端 `totalCount`、本地 `localCount`、用途 `specialUse`、路径分隔符 `delimiter` 和同步开关 `syncEnabled` |
 | GET | `/api/v1/threads?view=&account=&folder=&q=&cursor=&limit=&group=` | 默认按会话展示，常规分页每页最多 100 个。`group=message` 时逐封分页，以 `latestMessageId` 作为行标识。「等回复」按会话展示。 |
 | GET | `/api/v1/threads/:threadId` | 会话详情含 `messages`、`copyThreadIds` 和 `copiesFlagged` |
 | GET | `/api/v1/messages?q=&account=&folder=&view=&cursor=&limit=&dedupe=&include=` | 扁平邮件搜索 |

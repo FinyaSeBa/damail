@@ -19,7 +19,7 @@ The `view` parameter accepts `inbox`, `important`, `unread`, `starred`, `sent`, 
 |---|---|---|
 | GET | `/api/v1/me` | Credential `kind` (`apiKey` or `session`), `scopes` and `accountIds` (`null` means all mailboxes). API keys also return their audit `keyId` |
 | GET | `/api/v1/accounts` | Mailboxes, status, unread counts and the history window `syncSinceDays` (0 means all history) |
-| GET | `/api/v1/folders?account=` | Folders with remote `totalCount`, local `localCount`, `specialUse` and `syncEnabled` |
+| GET | `/api/v1/folders?account=` | Folders with remote `totalCount`, local `localCount`, `specialUse`, path `delimiter` and `syncEnabled` |
 | GET | `/api/v1/threads?view=&account=&folder=&q=&cursor=&limit=&group=` | Defaults to threads, normally up to 100 per page. Use `group=message` for one row per email. Use `latestMessageId` as the row ID in this mode. Awaiting reply always groups by thread. |
 | GET | `/api/v1/threads/:threadId` | Thread detail with `messages`, `copyThreadIds` and `copiesFlagged` |
 | GET | `/api/v1/messages?q=&account=&folder=&view=&cursor=&limit=&dedupe=&include=` | Flat message search |

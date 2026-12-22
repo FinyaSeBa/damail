@@ -786,6 +786,7 @@ export async function listFolders(scope: Scope, accountId?: number) {
       accountId: folders.accountId,
       path: folders.path,
       name: folders.name,
+      delimiter: folders.delimiter,
       specialUse: folders.specialUse,
       syncEnabled: folders.syncEnabled,
       totalCount: folders.totalCount,

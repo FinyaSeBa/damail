@@ -68,7 +68,8 @@ import { useAccounts, useCategories, useDraftList, useFolders, useLabels, useLiv
 import { useNewRelease } from '../hooks/updates';
 import { useViewport } from '../hooks/viewport';
 import { DRAFT_TABS, defaultDraftTab } from '../pages/OutboxPage';
-import { accountIconDomain, colorFor, folderLabel, sortFolders } from '../lib/format';
+import { accountIconDomain, colorFor, folderLabel, folderTree } from '../lib/format';
+import { flattenFolderTree } from '../lib/folderTree';
 import { defaultSenderId } from '../lib/accountOrder';
 import { categoryOfQuery, categoryQuery, labelOfQuery, labelQuery } from '../lib/search';
 import { CATEGORY_META } from './Insight';
@@ -408,8 +409,9 @@ function Shell({ username, userId }: { username: string; userId: number }) {
       ) : null;
     const isInboxFolder = (f: Folder) => f.specialUse === '\\Inbox' || f.path.toUpperCase() === 'INBOX';
     const accountItems = (accounts.data ?? []).map((a) => {
-      const syncedFolders = sortFolders((folders.data ?? []).filter((f) => f.accountId === a.id && f.syncEnabled));
-      const inboxTotal = syncedFolders.filter(isInboxFolder).reduce((n, f) => n + f.localCount, 0);
+      const own = (folders.data ?? []).filter((f) => f.accountId === a.id);
+      const inboxTotal = own.filter((f) => f.syncEnabled && isInboxFolder(f)).reduce((n, f) => n + f.localCount, 0);
+      const rows = flattenFolderTree(folderTree(own), (f) => f.syncEnabled).filter(({ node }) => !node.folder || !isInboxFolder(node.folder));
       return {
         key: `acc:${a.id}`,
         icon: (
@@ -445,18 +447,28 @@ function Shell({ username, userId }: { username: string; userId: number }) {
               </Flex>
             ),
           },
-          ...syncedFolders
-            .filter((f) => !isInboxFolder(f))
-            .map((f) => ({
-              key: `folder:${f.id}`,
-              icon: (f.specialUse && FOLDER_ICONS[f.specialUse]) || <FolderOutlined />,
+          ...rows.map(({ node, depth }) => {
+            const f = node.folder?.syncEnabled ? node.folder : null;
+            // 侧栏较窄，层级很深时不再继续缩进
+            const indent = Math.min(depth, 4) * 16;
+            return {
+              // 没有同步的上级只用来显示层级，不能点开
+              key: f ? `folder:${f.id}` : `folder-parent:${a.id}:${node.key}`,
+              disabled: !f,
+              className: f ? undefined : 'nav-folder-parent',
+              icon: (
+                <span className="anticon" style={{ marginInlineStart: indent }}>
+                  {(node.folder?.specialUse && FOLDER_ICONS[node.folder.specialUse]) || <FolderOutlined />}
+                </span>
+              ),
               label: (
                 <Flex justify="space-between" align="center" gap={8}>
-                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{folderLabel(f)}</span>
-                  {folderCount(f.unreadCount, f.localCount, UNREADLESS.includes(f.specialUse ?? ''))}
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{node.name}</span>
+                  {f && folderCount(f.unreadCount, f.localCount, UNREADLESS.includes(f.specialUse ?? ''))}
                 </Flex>
               ),
-            })),
+            };
+          }),
         ],
       };
     });
