@@ -19,7 +19,7 @@ Add mailboxes under **Settings → Accounts**. Pick a provider and the IMAP / SM
 
 New mailboxes sync Inbox, Sent, Drafts, Junk and Trash by default; enable other folders one by one under the mailbox’s **Synced folders**, or use **Turn on all** (aggregate folders such as Gmail’s All Mail are skipped to avoid duplicates). Folders follow the hierarchy on the server; a parent folder that is not synced appears greyed out in the sidebar, and clicking it lets you turn on sync. The first sync backfills a number of days of history, newest first, and resumes if interrupted.
 
-Select **Sync all historical mail** in the mailbox's advanced settings to remove the date cutoff (`syncSinceDays: 0` in the admin API). Widening an existing mailbox's range backfills older mail while preserving existing messages, flags and analysis. Backfills do not trigger new-mail rules or notifications. Narrowing the range does not delete local mail.
+Select **Sync all historical mail** in the mailbox's advanced settings to remove the date cutoff (`syncSinceDays: 0` in the admin API). Widening an existing mailbox's range backfills older mail while preserving existing messages, flags and analysis. Backfills do not trigger new-mail rules or notifications. Narrowing the range does not delete local mail. When a folder holds only mail older than the range, the empty list says how many emails were not downloaded and links to the setting.
 
 If your server cannot reach a provider directly (for example Gmail from mainland China), add an HTTP or SOCKS proxy under **Settings → Proxies** and select it in the mailbox settings. See [Proxies](/docs/proxies/).
 

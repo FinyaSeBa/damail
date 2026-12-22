@@ -117,6 +117,7 @@ export function AccountsPage() {
   const defaultPoll = useSyncDefaults().data?.pollIntervalSec;
   const [editing, setEditing] = useState<Account | null>(null);
   const [formOpen, setFormOpen] = useState(false);
+  const [showHistory, setShowHistory] = useState(false);
   const [foldersOf, setFoldersOf] = useState<Account | null>(null);
   const [signatureOf, setSignatureOf] = useState<Account | null>(null);
 
@@ -126,6 +127,7 @@ export function AccountsPage() {
       if (!r.ok) return void message.error(t.accounts.authFailed(r.error));
       message.success(t.accounts.connected(r.email));
       setFormOpen(false);
+      setShowHistory(false);
       void qc.invalidateQueries({ queryKey: ['accounts'] });
       void qc.invalidateQueries({ queryKey: ['admin-accounts'] });
     },
@@ -137,7 +139,18 @@ export function AccountsPage() {
       setFormOpen(true);
       setParams({}, { replace: true });
     }
-  }, [params, setParams]);
+    // 从空文件夹的提示过来：打开该邮箱的编辑窗口，定位到历史同步范围
+    const history = params.get('history');
+    if (history && accounts.data) {
+      const account = accounts.data.find((a) => String(a.id) === history);
+      if (account) {
+        setEditing(account);
+        setShowHistory(true);
+        setFormOpen(true);
+      }
+      setParams({}, { replace: true });
+    }
+  }, [params, setParams, accounts.data]);
 
   // 状态以 /v1/accounts 为准（SSE 会刷新它）
   const statusOf = (id: number) => summaries.data?.find((s) => s.id === id);
@@ -450,7 +463,15 @@ export function AccountsPage() {
           )}
         </TableFill>
       )}
-      <AccountForm open={formOpen} account={editing} onClose={() => setFormOpen(false)} />
+      <AccountForm
+        open={formOpen}
+        account={editing}
+        showHistory={showHistory}
+        onClose={() => {
+          setFormOpen(false);
+          setShowHistory(false);
+        }}
+      />
       <FoldersDrawer account={foldersOf} onClose={() => setFoldersOf(null)} />
       <SignatureModal account={signatureOf} open={!!signatureOf} onClose={() => setSignatureOf(null)} />
     </div>

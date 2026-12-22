@@ -29,6 +29,7 @@ export type AccountSummary = {
   status: 'connecting' | 'syncing' | 'idle' | 'error' | 'disabled';
   lastError: string | null;
   lastSyncAt: string | null;
+  syncSinceDays: number;
   inboxUnread: number;
   messageCount: number;
 };

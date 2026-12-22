@@ -72,6 +72,8 @@ const zh = {
   noWaiting: '没有在等的回复',
   waitingHelp: '你发出的邮件在提问或由你发起、对方超过两天（或比平时慢 3 倍）还没回，就会出现在这里。也可以在邮件详情里设跟进提醒。',
   empty: '这里还没有邮件',
+  olderOnly: (n: number, days: number) => `服务器上有 ${n} 封更早的邮件，不在最近 ${days} 天的同步范围内，没有下载。`,
+  adjustRange: '调整同步范围',
 };
 
 const en: typeof zh = {
@@ -149,6 +151,9 @@ const en: typeof zh = {
   waitingHelp:
     "Mail you sent that asks a question or starts a conversation shows up here when there's no reply after two days (or 3× slower than usual). You can also set a follow-up reminder from an email.",
   empty: 'No mail here yet',
+  olderOnly: (n: number, days: number) =>
+    `The server has ${n} older ${n === 1 ? 'email' : 'emails'} outside the ${days}-day history range, so ${n === 1 ? 'it was' : 'they were'} not downloaded.`,
+  adjustRange: 'Change range',
 };
 
 export default { zh, en };
