@@ -1,20 +1,26 @@
 ---
 title: REST API
-description: REST endpoints, the inbox rule format and webhooks
+description: REST endpoints, the inbox rule format, webhooks and Web Push
 ---
 
 Every endpoint accepts `Authorization: Bearer <API key>`, or a web session. Permissions match [MCP](/docs/mcp/#permissions); the required one is noted in parentheses.
 
 Message details, attachments and raw `.eml` downloads fetch and cache the complete original if background sync stored a truncated preview. The first read may take longer; later reads use the local cache. Failed downloads return an error and can be retried.
 
+## AI budget
+
+When a budget is exhausted, semantic search, translation and reanalysis requests that need the model return HTTP `409` with the header `X-DaMail-AI-Budget: exhausted` and code `ai_budget_exceeded`. Retry with `X-DaMail-AI-Budget: confirm` only after the user accepts potential additional charges for that operation. Reading a cached translation requires no confirmation.
+
 ## Mail
+
+The `view` parameter accepts `inbox`, `important`, `unread`, `starred`, `sent`, `junk`, `risky` and `all`. The threads endpoint also supports `waiting` for conversations awaiting a reply.
 
 | Method | Path | Description |
 |---|---|---|
 | GET | `/api/v1/me` | Credential `kind` (`apiKey` or `session`), `scopes` and `accountIds` (`null` means all mailboxes). API keys also return their audit `keyId` |
 | GET | `/api/v1/accounts` | Mailboxes, status, unread counts and the history window `syncSinceDays` (0 means all history) |
 | GET | `/api/v1/folders?account=` | Folders with remote `totalCount`, local `localCount`, `specialUse` and `syncEnabled` |
-| GET | `/api/v1/threads?view=&account=&folder=&q=&cursor=&limit=` | Thread views include `inbox` `important` `unread` `starred` `sent` `junk` `all` `risky` and `waiting`. Cursor pages normally hold up to 100 threads. Message search supports the same views except `waiting`. |
+| GET | `/api/v1/threads?view=&account=&folder=&q=&cursor=&limit=&group=` | Defaults to threads, normally up to 100 per page. Use `group=message` for one row per email. Use `latestMessageId` as the row ID in this mode. Awaiting reply always groups by thread. |
 | GET | `/api/v1/threads/:threadId` | Thread detail with `messages`, `copyThreadIds` and `copiesFlagged` |
 | GET | `/api/v1/messages?q=&account=&folder=&view=&cursor=&limit=&dedupe=&include=` | Flat message search |
 | GET | `/api/v1/messages/:id?format=text` | Includes `labels`, `security`, `insight`, `translation`, `followUp` and `unsubscribe`. Use `format=text` to omit HTML. |
@@ -24,6 +30,7 @@ Message details, attachments and raw `.eml` downloads fetch and cache the comple
 | POST | `/api/v1/threads/batch` | `{threadIds, action}`, up to 500 threads. Actions include `read` `unread` `star` `unstar` `archive` `inbox` `trash` `delete` `dismiss_needs_reply` `restore_needs_reply` (organize) |
 | POST | `/api/v1/threads/mark-read` | `{view?, account?, folder?, q?}` mark everything matching as read (organize) |
 | POST | `/api/v1/messages/batch` | `{ids, action, folderId?}`, up to 1000 messages. All thread batch actions plus `junk` and `move`. Supply `folderId` for `move` (organize). |
+| POST | `/api/v1/messages/labels` | `{ids, add?, remove?}` applies label IDs to the selected emails (organize) |
 | GET | `/api/v1/labels` | Labels with localized names and descriptions, color, source, pinned state, total and unread counts |
 | GET | `/api/v1/categories` | Built-in categories with search key, localized names, descriptions and colors |
 | PUT | `/api/v1/messages/:id/labels` | `{add?, remove?}` arrays of label ids, up to 50 each (organize) |
@@ -119,3 +126,29 @@ if (!crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(req.headers['x-da
 ```
 
 See [Notification channels](/docs/automation/notifications/#events) for the events.
+
+## Web Push
+
+The `webpush` channel type is for clients such as UnifiedPush apps, which register it themselves. These endpoints **accept a web session only** (the session cookie), not API keys, and write requests need the `x-damail: 1` header.
+
+| Method | Path | Description |
+|---|---|---|
+| GET | `/api/admin/channels/webpush/vapid` | `{"publicKey":"…"}`: the instance's VAPID public key (base64url, 65-byte uncompressed P-256). The key pair is created on the first call |
+| POST | `/api/admin/channels` | `{name, type: "webpush", config: {endpoint, p256dh, auth}, events, enabled}`; returns `201` and the channel |
+| PATCH | `/api/admin/channels/:id` | `{name?, config?, events?, enabled?}`; returns the channel, or `404` if it is gone |
+| DELETE | `/api/admin/channels/:id` | `{"ok":true}`, also when the `id` does not exist |
+| POST | `/api/admin/channels/test` | `{id}` sends a test push to an existing channel; returns `{ok, error?}` |
+
+To find out whether an instance supports it, check that `types` in `GET /api/admin/channels` contains `webpush`. Older versions do not have the vapid route, and unknown GET paths return the web app (HTML), so do not probe the vapid route.
+
+`config` is the subscription, with the same fields as a browser `PushSubscription`:
+
+- `endpoint`: the subscription URL given by the push service
+- `p256dh`: the subscriber's P-256 public key, uncompressed (65 bytes decoded, first byte `0x04`), base64url
+- `auth`: the subscriber's auth secret, 16 bytes decoded, base64url
+
+base64url is accepted with or without `=` padding and stored without it. In the returned channel, `endpoint` and `auth` are masked.
+
+A push is a `POST` to `endpoint`. The body is the [webhook](#webhook) JSON encrypted with [RFC 8291](https://www.rfc-editor.org/rfc/rfc8291) `aes128gcm`, and the headers include `Authorization: vapid t=<JWT>, k=<VAPID public key>` ([RFC 8292](https://www.rfc-editor.org/rfc/rfc8292)), `Content-Encoding: aes128gcm` and `TTL: 86400`. `Urgency` is `high` for `message.*`, `rule.matched` and `test`, and `normal` otherwise. The VAPID `sub` is `PUBLIC_URL` when it is https, and a placeholder `mailto:` address otherwise.
+
+A `404` or `410` from the push service means the subscription is gone and the channel is deleted. `429`, `5xx` and connection failures are retried; any other status fails without retry.

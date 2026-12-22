@@ -3,7 +3,8 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
-import { eq } from 'drizzle-orm';
+import { eq, inArray } from 'drizzle-orm';
+import pg from 'pg';
 import { setup, type Env } from './helpers.js';
 
 let env: Env;
@@ -130,6 +131,54 @@ test('a dangerous copy marks the representative and lowers its priority', async 
   assert.ok(!('copies' in flat.items[0]));
 });
 
+test('an AI phishing verdict on a copy raises the risk of the whole group', async (t) => {
+  const { db, schema, accounts, messages } = env;
+  const mail = { subject: 'aiverdict', threadId: 'aiverdict', messageId: '<ai@local.test>', fromAddress: 'member@corp.example', uid: 900 };
+  const rows = await db.insert(schema.messages).values([
+    { ...mail, accountId: accounts.work.id, folderId: messages.work.folderId, date: new Date('2024-02-02') },
+    { ...mail, accountId: accounts.home.id, folderId: messages.home.folderId, date: new Date('2024-02-01') },
+  ]).returning();
+  t.after(() => db.delete(schema.messages).where(inArray(schema.messages.id, rows.map((r) => r.id))));
+  await db.insert(schema.messageInsights).values({
+    messageId: rows[1].id, category: 'work', priority: 'normal', summary: '', model: 'test',
+    extracted: { codes: [], amounts: [], dueDate: null, trackingNumbers: [], actionItems: [] },
+    phishing: { verdict: 'dangerous', score: 90, reasons: [] },
+  });
+  const { saveSecuritySettings } = await import('../src/services/security.js');
+  await saveSecuritySettings({ mode: 'ai' });
+  t.after(() => saveSecuritySettings({ mode: 'rules' }));
+  const { items } = await get('/messages?q=subject:aiverdict&dedupe=1');
+  assert.deepEqual(items.map((m: { id: number; risk?: string }) => [m.id, m.risk]), [[rows[0].id, 'dangerous']]);
+});
+
+test('dedupe returns complete rows and a cursor when a message is deleted mid-request', async (t) => {
+  const { db, schema, messages } = env;
+  const rows = await db.insert(schema.messages).values([3, 2, 1].map((n) => ({
+    subject: 'midway', accountId: messages.work.accountId, folderId: messages.work.folderId, threadId: `midway-${n}`, uid: 910 + n,
+    date: new Date(Date.UTC(2024, 1, n)),
+  }))).returning();
+  t.after(() => db.delete(schema.messages).where(inArray(schema.messages.id, rows.map((r) => r.id))));
+  // 分组查询一返回就删掉本页最后一封，再让服务端继续取详情
+  const original = pg.Client.prototype.query as (...args: unknown[]) => unknown;
+  let deleted = false;
+  t.mock.method(pg.Client.prototype, 'query', function (this: pg.Client, ...args: unknown[]) {
+    const result = original.apply(this, args);
+    const text = typeof args[0] === 'string' ? args[0] : (args[0] as { text?: string } | undefined)?.text;
+    if (deleted || !text?.includes('GROUP BY mail_key') || !(result instanceof Promise)) return result;
+    deleted = true;
+    return result.then(async (res) => {
+      await db.delete(schema.messages).where(eq(schema.messages.id, rows[1].id));
+      return res;
+    });
+  });
+  const url = '/messages?q=subject:midway&dedupe=1&limit=2';
+  const first = await get(url);
+  assert.ok(deleted);
+  assert.deepEqual(first.items.map((m: { id: number }) => m.id), [rows[0].id, rows[1].id]);
+  const second = await get(url + '&cursor=' + first.nextCursor);
+  assert.deepEqual(second.items.map((m: { id: number }) => m.id), [rows[2].id]);
+});
+
 test('include returns only requested cached fields and caps pages with text at 50', async () => {
   const url = '/messages?q=subject:preview&limit=500';
   for (const suffix of ['', '&include=,unknown']) {
@@ -159,6 +208,22 @@ test('contacts retain autocomplete and paginate only visible addresses', async (
   assert.equal(page.items[0].address, 'private@local.test');
   assert.equal(page.items[0].received, 1);
   assert.equal(page.items[0].ignored, false);
+});
+
+test('contact pages do not repeat or skip addresses with equal counts and dates', async (t) => {
+  const { db, schema, accounts } = env;
+  const [sent] = await db.insert(schema.folders).values({ accountId: accounts.work.id, path: 'Sent', name: 'Sent', specialUse: '\\Sent' }).returning();
+  t.after(() => db.delete(schema.folders).where(eq(schema.folders.id, sent.id)));
+  const to = Array.from({ length: 300 }, (_, i) => ({ name: '', address: `tie${(i * 7919) % 300}@local.test` }));
+  await db.insert(schema.messages).values({ accountId: accounts.work.id, folderId: sent.id, threadId: 'tie', uid: 1, date: new Date('2024-01-01'), to });
+  for (const sort of ['count', 'recent', 'sent']) {
+    const seen = new Set<string>();
+    for (let page = 1; page <= 30; page++) {
+      const { items } = await get(`/contacts?q=tie&pageSize=10&sort=${sort}&page=${page}`);
+      for (const c of items) seen.add(c.address);
+    }
+    assert.equal(seen.size, 300, sort);
+  }
 });
 
 test('invalid numeric queries use the defaults', async () => {
