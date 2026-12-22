@@ -464,7 +464,12 @@ export class AccountWorker {
       .from(messages)
       .where(eq(messages.folderId, folder.id));
     if (min === null) return;
-    const serverUids = ((await client.search({ uid: `${min}:*` }, { uid: true })) as number[] | false) || [];
+    const serverUids = await client.search({ uid: `${min}:*` }, { uid: true });
+    // 服务器拒绝搜索（NO / BAD）时 imapflow 返回 false，不代表文件夹是空的：跳过这次检测，否则会删光本地邮件，且游标不回退、不会再下载
+    if (!serverUids) {
+      console.warn(`[sync:${this.accountId}] ${folder.path}: 服务器拒绝搜索，跳过本次删除检测`);
+      return;
+    }
     const res = await db
       .delete(messages)
       .where(
