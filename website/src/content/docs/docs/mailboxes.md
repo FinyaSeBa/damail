@@ -49,7 +49,7 @@ While the app is in **Testing**, only test users can authorize and grants expire
 
 Choose **Threads** or **List** beside the search box in Mail. Threads is the default. DaMail saves your choice to your login account across devices. Switching keeps your current mailbox, folder, search and unread filter.
 
-- **Threads** shows one row per conversation and a count of its messages. Open a thread to read it in chronological order. The latest email and any unread emails start expanded. Click a message header to expand or collapse it.
+- **Threads** shows one row per conversation and a count of its messages. Open a thread to read it with the newest email first. Use the sort button at the top to show the oldest first instead; the choice is saved in this browser. The latest email and any unread emails start expanded. Click a message header to expand or collapse it.
 - **List** shows one row per email. Opening an email marks only that message as read. Stars, labels, archiving and deletion apply only to the emails you select.
 
 Gmail supplies its own thread IDs. For other providers, DaMail uses reply and reference headers. Emails in the same mailbox can share a thread even if the original email they reference was never synced. A matching subject alone is insufficient. Existing mail is regrouped automatically on upgrade.
