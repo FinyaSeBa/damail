@@ -431,8 +431,8 @@ export async function searchMessages(opts: ListOptions & { dedupe?: boolean; inc
   const limit = clampLimit(opts.limit, include.has('text') ? 50 : 200);
   const cursor = decodeCursor(opts.cursor);
   const conds = await buildFilters({ ...opts, view: opts.view ?? 'all' });
-  const select = () =>
-    db
+  const select = (conn: Pick<typeof db, 'select'> = db) =>
+    conn
       .select({
         id: messages.id,
         threadId: messages.threadId,
@@ -465,7 +465,7 @@ export async function searchMessages(opts: ListOptions & { dedupe?: boolean; inc
   let hasMore: boolean;
   if (opts.dedupe) {
     // 只合并筛选范围内的副本，分组之后再翻页，避免旧副本在下一页重新出现。
-    const res = await db.execute<{ id: string; seen: boolean; flagged: boolean; copies: Copy[] }>(sql`
+    const grouped = sql`
       WITH matched AS (
         SELECT ${messages.id} AS id, ${messages.date} AS date, ${messages.accountId} AS account_id, ${folders.path} AS folder,
                ${messages.seen} AS seen, ${messages.flagged} AS flagged, ${messageInsights.phishing} AS phishing,
@@ -484,11 +484,18 @@ export async function searchMessages(opts: ListOptions & { dedupe?: boolean; inc
       SELECT id, seen, flagged, copies FROM grouped
       ${cursor ? sql`WHERE (date, id) < (${cursor.date}::timestamptz, ${cursor.id}::bigint)` : sql``}
       ORDER BY date DESC, id DESC LIMIT ${limit + 1}
-    `);
-    hasMore = res.rows.length > limit;
-    const groups = res.rows.slice(0, limit);
-    if (!groups.length) return { items: [], nextCursor: null };
-    const found = await select().where(inArray(messages.id, groups.map((g) => Number(g.id))));
+    `;
+    // 分组和取详情用同一个快照，中间有邮件被删除或移动时也不会缺记录。
+    const { groups, found, more } = await db.transaction(
+      async (tx) => {
+        const res = await tx.execute<{ id: string; seen: boolean; flagged: boolean; copies: Copy[] }>(grouped);
+        const groups = res.rows.slice(0, limit);
+        const found = groups.length ? await select(tx).where(inArray(messages.id, groups.map((g) => Number(g.id)))) : [];
+        return { groups, found, more: res.rows.length > limit };
+      },
+      { isolationLevel: 'repeatable read', accessMode: 'read only' },
+    );
+    hasMore = more;
     const byId = new Map(found.map((r) => [r.id, r]));
     rows = groups.map((g) => ({ ...byId.get(Number(g.id))!, seen: g.seen, flagged: g.flagged, copies: g.copies.slice(1) }));
   } else {
