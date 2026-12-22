@@ -94,6 +94,7 @@ A channel with no events ticked is only used by inbox rules.
 ## Delivery
 
 - **One push per message per channel**: if several events apply, the most specific wins (verification > important > new mail); a channel already notified by a rule isn't notified again by events
+- **Disabled channels are skipped**: events and inbox rules don't push to them, and nothing is added to the delivery history
 - **Retries**: failed pushes are retried after 30 seconds, 1 minute and 2 minutes — 4 attempts in total
 - **Delivery history**: each channel's delivery history shows every push with its content, status and error
 - **Send test**: check that it arrives before saving

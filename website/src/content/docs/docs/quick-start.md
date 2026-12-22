@@ -108,6 +108,8 @@ location / {
 3. For AI features, add a model under **AI → Models** — see [Models](/docs/ai/models/)
 4. For agents, create a key under **Settings → API keys** — see [MCP](/docs/mcp/)
 
+Signing out ends the account's sessions on **every device**, so the others have to sign in again. Changing the password signs out every device except the one you are using.
+
 ## Install as an app (PWA)
 
 Open your DaMail instance over HTTPS to install it in a supported browser. Launching the installed DaMail icon opens the app in its own window.

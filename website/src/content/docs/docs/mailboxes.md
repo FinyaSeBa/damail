@@ -21,6 +21,8 @@ New mailboxes sync Inbox, Sent, Drafts, Junk and Trash by default; enable other 
 
 Select **Sync all historical mail** in the mailbox's advanced settings to remove the date cutoff (`syncSinceDays: 0` in the admin API). Widening an existing mailbox's range backfills older mail while preserving existing messages, flags and analysis. Backfills do not trigger new-mail rules or notifications. Narrowing the range does not delete local mail. When a folder holds only mail older than the range, the empty list says how many emails were not downloaded and links to the setting.
 
+When you enter servers by hand, select SSL/TLS for ports 465 and 993. Leave it off for ports 587 and 143, and DaMail encrypts the connection with STARTTLS. If the server does not support STARTTLS, DaMail stops rather than send your password in plain text; use the SSL/TLS port instead. Unencrypted connections are allowed only to a loopback IP such as `127.0.0.1` or `::1` without a proxy. `localhost` still requires encryption.
+
 If your server cannot reach a provider directly (for example Gmail from mainland China), add an HTTP or SOCKS proxy under **Settings → Proxies** and select it in the mailbox settings. See [Proxies](/docs/proxies/).
 
 ## Outlook / Microsoft 365 (OAuth2)
@@ -68,4 +70,5 @@ Click **Save** to use this order on every device where you sign in. New accounts
 - Read, starred and deleted states sync back from the server, and changes in DaMail (read, starred, archive, delete, move) are written to the server
 - Archiving in a Gmail account works as it does in Gmail: mail leaves the inbox and stays in All Mail. Archived mail is not synced by default; to keep seeing it in DaMail, turn it on from the **Archived** page or with **Archive** under **Synced folders**. You do not need to sync all of All Mail
 - Delete only moves mail to Trash; nothing is permanently deleted
+- To check right away, click the sync button above the mail list. In a single mailbox or folder it syncs that mailbox; elsewhere it syncs all of them
 - Connections reconnect automatically with exponential backoff

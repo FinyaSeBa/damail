@@ -13,6 +13,7 @@ The search box supports these filters, which can be combined. Everything else is
 | `account:` | `account:gmail` | Mailbox address, name or provider |
 | `folder:` | `folder:sent` | `inbox` `sent` `archive` `junk` `trash` or a folder name |
 | `is:` | `is:unread` | `unread` `read` `starred` `answered` |
+| `is:risky` | `-is:risky` | Suspicious or dangerous mail; `is:suspicious` and `is:dangerous` also work — see [Phishing detection](/docs/phishing/) |
 | `has:attachment` | | Has attachments |
 | `after:` / `before:` | `after:2026-10-01` `after:7d` | Date range; `before` excludes that day. Relative dates: `today` `yesterday` `7d` (last 7 days, including today) `2w` `3m` `1y` |
 | `label:` | `label:clients` | Label |

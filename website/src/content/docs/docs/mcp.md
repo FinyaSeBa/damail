@@ -49,6 +49,16 @@ Clients that cannot take an API key, such as ChatGPT, sign in with OAuth — see
 - Keys can only change drafts they created; approving or rejecting happens in the web app only
 - Model and notification channel settings contain secrets and can only be managed in the web app
 
+## Adding attachments to a draft
+
+Create the draft with `create_draft`, then call `add_attachment` once per file. Pass exactly one source:
+
+- **An attachment in an existing email**: `message_id` and `attachment_index`, without reading its content first
+- **A text file** (CSV, Markdown and so on): `text` and `filename`
+- **Any other file** (PDFs, images and so on): `content_base64` and `filename`
+
+A single request can be up to 16 MB, which is about an 11 MB file as Base64. Copying an attachment from an existing email is not affected by this. The total size of a draft's attachments is limited by `MAX_ATTACHMENT_MB` (25 MB by default).
+
 ## When the AI budget runs out
 
 If `semantic_search` or `translate_email` returns `ai_budget_exceeded`, tell the user that continuing may incur extra charges. Only after the user explicitly agrees, retry that tool call with `confirm_budget: true`. Each subsequent call needs separate approval. Reading a saved translation needs no approval, but requesting a new translation with `force: true` does.

@@ -36,7 +36,7 @@ export default defineConfig({
       customCss: ['./src/styles/docs.css'],
       sidebar: [
         group('开始', 'Getting started', [{ slug: 'docs' }, { slug: 'docs/quick-start' }, { slug: 'docs/configuration' }, { slug: 'docs/proxies' }, { slug: 'docs/upgrade' }]),
-        group('使用', 'Using DaMail', [{ slug: 'docs/mailboxes' }, { slug: 'docs/mail' }, { slug: 'docs/subscriptions' }, { slug: 'docs/search' }]),
+        group('使用', 'Using DaMail', [{ slug: 'docs/mailboxes' }, { slug: 'docs/mail' }, { slug: 'docs/phishing' }, { slug: 'docs/subscriptions' }, { slug: 'docs/search' }]),
         group('AI 功能', 'AI features', [
           { slug: 'docs/ai/models' },
           { slug: 'docs/ai/analysis' },
