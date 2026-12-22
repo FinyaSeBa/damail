@@ -1,12 +1,13 @@
 import { BellOutlined, CheckOutlined, CloseOutlined, DownOutlined } from '@ant-design/icons';
 import { useQueryClient } from '@tanstack/react-query';
-import { App, Button, DatePicker, Dropdown, Modal, Tag, Tooltip, Typography, type MenuProps } from 'antd';
+import { App, Button, DatePicker, Dropdown, Modal, Tag, Typography, type MenuProps } from 'antd';
 import dayjs, { type Dayjs } from 'dayjs';
 import { useState } from 'react';
 import { api, type FollowUpBrief, type MessageDetail, type WaitingInfo } from '../api';
 import { formatSendAt } from '../lib/format';
 import { t } from '../i18n';
 import { ThreadInfoButton } from './ThreadInfoButton';
+import { Tooltip } from './Tooltip';
 
 /** 写信时的「几天没回复提醒我」 */
 // label 是 getter，按当前界面语言取

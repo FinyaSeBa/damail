@@ -1,27 +1,50 @@
 import {
+  BellOutlined,
   CheckOutlined,
   CloseOutlined,
   ContainerOutlined,
+  CopyOutlined,
   InboxOutlined,
   DeleteOutlined,
   EyeInvisibleOutlined,
   EyeOutlined,
+  FolderOpenOutlined,
+  MoreOutlined,
+  RollbackOutlined,
+  SearchOutlined,
+  ShareAltOutlined,
   StarFilled,
   StarOutlined,
   SyncOutlined,
+  TagOutlined,
+  TeamOutlined,
+  UndoOutlined,
 } from '@ant-design/icons';
 import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
-import { App, Button, Checkbox, Empty, Flex, Listy, Segmented, Spin, Tooltip, Typography, theme, type ListyRef } from 'antd';
+import { App, Button, Checkbox, Dropdown, Empty, Flex, Listy, Segmented, Spin, Typography, theme, type ListyRef, type MenuProps } from 'antd';
+import dayjs from 'dayjs';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { api, threadBatchAction, withCopies, type ThreadBatchAction, type ThreadSummary } from '../api';
+import { useNavigate } from 'react-router';
+import { api, batchAction, threadBatchAction, withCopies, type MailLayout, type ThreadBatchAction, type ThreadSummary } from '../api';
 import { t } from '../i18n';
-import { useAccounts, useFolders } from '../hooks/data';
+import { useAccounts, useFolders, useLabels } from '../hooks/data';
+import { useIsCoarsePointer, useIsCompact, useIsMobile } from '../hooks/viewport';
+import { formatSendAt } from '../lib/format';
+import { mailRowId, type MailRow } from '../lib/mailLayout';
+import { SUBMENU_PLACEMENTS } from '../lib/submenuPlacements';
 import { threadAccounts } from '../lib/threadAccounts';
+import { createThreadLongPress } from '../lib/threadLongPress';
+import { useCompose } from './Compose';
+import { labelName } from './Labels';
 import { SenderAvatar } from './SenderAvatar';
 import { ThreadContextMenu, type ThreadMenuTarget } from './ThreadContextMenu';
 import { ThreadRowContent } from './ThreadRowContent';
+import { Tooltip } from './Tooltip';
+
+const FOLLOW_UP_PRESETS = ['1', '3', '7'] as const;
 
 type Props = {
+  layout: MailLayout;
   view: string;
   accountId: string | null;
   folderId: string | null;
@@ -31,9 +54,9 @@ type Props = {
   inJunk?: boolean;
   q: string;
   selected: string | null;
-  onSelect: (threadId: string) => void;
+  onSelect: (row: MailRow) => void;
   /** 批量归档 / 删除后，当前打开的会话可能已经不在列表里 */
-  onRemoved?: (threadIds: string[]) => void;
+  onRemoved?: (rowIds: string[]) => void;
   /** 只看未读（顶栏的「全部 / 未读」切换） */
   unreadOnly?: boolean;
   onUnreadOnly?: (on: boolean) => void;
@@ -52,20 +75,38 @@ function useElementHeight<T extends HTMLElement>() {
   const ref = useRef<T>(null);
   const [height, setHeight] = useState(0);
   useLayoutEffect(() => {
-    if (!ref.current) return;
-    const ro = new ResizeObserver(([entry]) => setHeight(Math.floor(entry!.contentRect.height)));
-    ro.observe(ref.current);
+    const el = ref.current;
+    if (!el) return;
+    const update = (next: number) => {
+      const h = Math.floor(next);
+      if (h > 0) setHeight((prev) => (prev === h ? prev : h));
+    };
+    update(el.getBoundingClientRect().height);
+    const ro = new ResizeObserver(([entry]) => {
+      const h = entry ? entry.contentRect.height : el.getBoundingClientRect().height;
+      update(h || el.getBoundingClientRect().height);
+    });
+    ro.observe(el);
     return () => ro.disconnect();
   }, []);
   return [ref, height] as const;
 }
 
-export function ThreadList({ view, accountId, folderId, inTrash, inJunk, q, selected, onSelect, onRemoved, unreadOnly, onUnreadOnly }: Props) {
+export function ThreadList({ layout, view, accountId, folderId, inTrash, inJunk, q, selected, onSelect, onRemoved, unreadOnly, onUnreadOnly }: Props) {
   const { token } = theme.useToken();
+  const single = layout === 'list';
+  const wording = single ? t.threads.individual : t.threads;
   const { message, modal } = App.useApp();
   const qc = useQueryClient();
+  const navigate = useNavigate();
+  const compose = useCompose();
   const accounts = useAccounts();
   const folders = useFolders();
+  const labels = useLabels();
+  const isMobile = useIsMobile();
+  const isCompact = useIsCompact();
+  const isCoarsePointer = useIsCoarsePointer();
+  const showTouchMenu = isCompact || isCoarsePointer;
   const [boxRef, height] = useElementHeight<HTMLDivElement>();
   const accountById = useMemo(() => new Map((accounts.data ?? []).map((a) => [a.id, a])), [accounts.data]);
 
@@ -110,11 +151,12 @@ export function ThreadList({ view, accountId, folderId, inTrash, inJunk, q, sele
   const apiQ = unread ? `${q} is:unread`.trim() : q;
 
   const query = useInfiniteQuery({
-    queryKey: ['threads', { view, accountId, folderId, q: apiQ }],
+    queryKey: ['threads', { layout, view, accountId, folderId, q: apiQ }],
     initialPageParam: null as string | null,
     queryFn: ({ pageParam }) => {
       const p = new URLSearchParams();
       if (!folderId && !accountId) p.set('view', view);
+      if (single) p.set('group', 'message');
       if (accountId) p.set('account', accountId);
       if (folderId) p.set('folder', folderId);
       if (apiQ) p.set('q', apiQ);
@@ -125,24 +167,27 @@ export function ThreadList({ view, accountId, folderId, inTrash, inJunk, q, sele
     getNextPageParam: (last) => last.nextCursor,
   });
 
-  const loaded = useMemo(() => query.data?.pages.flatMap((p) => p.items) ?? [], [query.data]);
+  const loaded = useMemo(
+    () => query.data?.pages.flatMap((p) => p.items.map((row) => ({ ...row, rowId: mailRowId(row, layout) }))) ?? [],
+    [query.data, layout],
+  );
 
   // 只看未读时，打开的会话会被标为已读、从结果里消失；在原来的位置留着它，直到打开别的会话或切换列表
-  const kept = useRef<{ item: ThreadSummary; index: number } | null>(null);
+  const kept = useRef<{ item: MailRow; index: number } | null>(null);
   const items = useMemo(() => {
     const k = kept.current;
-    if (!unread || !selected || !k || k.item.threadId !== selected || loaded.some((x) => x.threadId === selected)) return loaded;
+    if (!unread || !selected || !k || k.item.rowId !== selected || loaded.some((x) => x.rowId === selected)) return loaded;
     const next = [...loaded];
     next.splice(Math.min(k.index, next.length), 0, { ...k.item, unread: false });
     return next;
   }, [loaded, unread, selected]);
   useEffect(() => {
-    const index = selected ? loaded.findIndex((x) => x.threadId === selected) : -1;
+    const index = selected ? loaded.findIndex((x) => x.rowId === selected) : -1;
     if (unread && index >= 0) kept.current = { item: loaded[index]!, index };
   }, [loaded, unread, selected]);
 
   // 切换视图时重建列表，滚动位置回到顶部，并清空多选
-  const listKey = `${view}|${accountId}|${folderId}|${apiQ}`;
+  const listKey = `${layout}|${view}|${accountId}|${folderId}|${apiQ}`;
   const [checked, setChecked] = useState<Set<string>>(new Set());
   const anchor = useRef<string | null>(null);
   const [acting, setActing] = useState<ThreadBatchAction | null>(null);
@@ -155,7 +200,7 @@ export function ThreadList({ view, accountId, folderId, inTrash, inJunk, q, sele
   useEffect(() => {
     setChecked((prev) => {
       if (!prev.size) return prev;
-      const present = new Set(items.map((x) => x.threadId));
+      const present = new Set(items.map((x) => x.rowId));
       const next = new Set([...prev].filter((id) => present.has(id)));
       return next.size === prev.size ? prev : next;
     });
@@ -171,37 +216,77 @@ export function ThreadList({ view, accountId, folderId, inTrash, inJunk, q, sele
   }, [checked.size]);
 
   /** 勾选单个会话；按住 Shift 时选中上次勾选位置到这里之间的全部会话 */
-  const toggle = (threadId: string, shift: boolean) => {
+  const toggle = (rowId: string, shift: boolean) => {
     setChecked((prev) => {
       const next = new Set(prev);
-      const on = !prev.has(threadId);
-      const from = anchor.current ? items.findIndex((t) => t.threadId === anchor.current) : -1;
-      const to = items.findIndex((t) => t.threadId === threadId);
+      const on = !prev.has(rowId);
+      const from = anchor.current ? items.findIndex((t) => t.rowId === anchor.current) : -1;
+      const to = items.findIndex((t) => t.rowId === rowId);
       if (shift && from >= 0 && to >= 0) {
         const [a, b] = from < to ? [from, to] : [to, from];
         for (const t of items.slice(a, b + 1)) {
-          if (on) next.add(t.threadId);
-          else next.delete(t.threadId);
+          if (on) next.add(t.rowId);
+          else next.delete(t.rowId);
         }
-      } else if (on) next.add(threadId);
-      else next.delete(threadId);
+      } else if (on) next.add(rowId);
+      else next.delete(rowId);
       return next;
     });
-    anchor.current = threadId;
+    anchor.current = rowId;
   };
 
-  const allChecked = items.length > 0 && items.every((t) => checked.has(t.threadId));
-  const checkedItems = items.filter((t) => checked.has(t.threadId));
+  const allChecked = items.length > 0 && items.every((t) => checked.has(t.rowId));
+  const checkedItems = items.filter((t) => checked.has(t.rowId));
   const anyUnread = checkedItems.some((t) => t.unread);
   const anyUnstarred = checkedItems.some((t) => !t.flagged);
+  const anyNeedsReply = checkedItems.some((t) => t.hasNeedsReply || t.insight?.needsReply);
+  const anyReplyDismissed = !anyNeedsReply && checkedItems.some((t) => t.hasReplyDismissed || t.insight?.replyDismissed);
+
+  const refreshThreads = () => Promise.all(['threads', 'thread', 'stats', 'labels'].map((k) => qc.invalidateQueries({ queryKey: [k] })));
+
+  const toggleBatchLabel = async (id: number) => {
+    const l = labels.data?.find((x) => x.id === id);
+    if (!l || !checkedItems.length) return;
+    const has = checkedItems.every((x) => x.labels.some((b) => b.id === id));
+    try {
+      const change = has ? { remove: [id] } : { add: [id] };
+      // 逐封列表只改勾选的邮件，不影响同一会话里的其他邮件
+      if (single) await api('/api/v1/messages/labels', { method: 'POST', body: { ids: checkedItems.map((x) => x.latestMessageId), ...change } });
+      else await api('/api/v1/threads/labels', { method: 'POST', body: { threadIds: withCopies(checkedItems), ...change } });
+      message.success(has ? wording.ctx.labelRemoved(labelName(l), checkedItems.length) : wording.ctx.labelAdded(labelName(l), checkedItems.length));
+      await refreshThreads();
+    } catch (e) {
+      message.error((e as Error).message);
+    }
+  };
+
+  const runBatchFollowUp = async (waitingMessageId: number, key: string) => {
+    const url = `/api/v1/messages/${waitingMessageId}/follow-up`;
+    try {
+      if (key === 'clear') {
+        await api(url, { method: 'DELETE' });
+        message.success(t.followUp.cancelled);
+      } else if (key === 'done') {
+        await api(url, { method: 'PUT', body: { done: true } });
+        message.success(t.followUp.markedDone);
+      } else {
+        const at = dayjs().add(Number(key), 'day');
+        await api(url, { method: 'PUT', body: { dueAt: at.toISOString() } });
+        message.success(t.followUp.willRemind(formatSendAt(at.toDate())));
+      }
+      await refreshThreads();
+    } catch (e) {
+      message.error((e as Error).message);
+    }
+  };
 
   /** 批量操作：默认对已勾选的会话，右键菜单传入要操作的会话 */
-  const runBatch = async (action: ThreadBatchAction, threadIds?: string[]) => {
-    const ids = threadIds ?? [...checked];
+  const runBatch = async (action: ThreadBatchAction, targets = checkedItems) => {
+    const ids = targets.map((row) => row.rowId);
     if (!ids.length) return;
     if (action === 'delete') {
       const ok = await modal.confirm({
-        title: t.threads.deleteForeverTitle(ids.length),
+        title: wording.deleteForeverTitle(ids.length),
         content: t.threads.deleteForeverContent,
         okText: t.threads.deleteForever,
         okButtonProps: { danger: true },
@@ -210,8 +295,9 @@ export function ThreadList({ view, accountId, folderId, inTrash, inJunk, q, sele
     }
     setActing(action);
     try {
-      // 合并了副本的会话，副本一起处理
-      const res = await threadBatchAction(withCopies(ids.map((id) => items.find((x) => x.threadId === id) ?? { threadId: id })), action);
+      const res = single
+        ? await batchAction(targets.map((row) => row.latestMessageId), action)
+        : await threadBatchAction(withCopies(targets), action);
       await Promise.all([
         qc.invalidateQueries({ queryKey: ['threads'] }),
         qc.invalidateQueries({ queryKey: ['thread'] }),
@@ -232,25 +318,30 @@ export function ThreadList({ view, accountId, folderId, inTrash, inJunk, q, sele
     }
   };
 
+  const [longPress] = useState(createThreadLongPress);
+  useEffect(() => longPress.reset, [listKey, longPress]);
+
   // ---- 右键菜单：右键已勾选的会话时对全部勾选的操作，否则只对这一个（不改变勾选） ----
   const [menu, setMenu] = useState<ThreadMenuTarget | null>(null);
-  const openMenu = (e: React.MouseEvent, th: ThreadSummary) => {
+  const openMenu = (e: React.MouseEvent, th: MailRow) => {
     // 按住 Shift 右键仍然是浏览器自己的菜单（复制文字等）
     if (e.shiftKey) return;
     e.preventDefault();
-    const multi = checked.has(th.threadId) && checked.size > 1;
-    setMenu({ x: e.clientX, y: e.clientY, multi, threads: multi ? items.filter((x) => checked.has(x.threadId)) : [th] });
+    // 触屏长按只切换选择，不同时弹出鼠标右键菜单。
+    if (longPress.isTouchMenu(e.nativeEvent)) return;
+    const multi = checked.has(th.rowId) && checked.size > 1;
+    setMenu({ x: e.clientX, y: e.clientY, multi, threads: multi ? items.filter((x) => checked.has(x.rowId)) : [th] });
   };
-  const menuTarget = menu && !menu.multi ? menu.threads[0]!.threadId : null;
+  const menuTarget = menu && !menu.multi ? menu.threads[0]!.rowId : null;
 
   // ---- 鼠标拖选：按住一行上下拖动，经过的会话都勾上；从已勾选的行开始拖则取消勾选 ----
   const listRef = useRef<ListyRef>(null);
   const scrollTop = useRef(0);
   const itemsRef = useRef(items);
   itemsRef.current = items;
-  const indexById = useMemo(() => new Map(items.map((t, i) => [t.threadId, i])), [items]);
+  const indexById = useMemo(() => new Map(items.map((t, i) => [t.rowId, i])), [items]);
   const drag = useRef<{ start: number; base: Set<string>; on: boolean; x: number; y: number; active: boolean } | null>(null);
-  // 拖选结束时松开鼠标会触发一次 click，不能让它再去打开或勾选会话
+  // 鼠标拖选结束时不再打开或勾选会话
   const suppressClick = useRef(false);
   const [dragging, setDragging] = useState(false);
 
@@ -267,18 +358,18 @@ export function ThreadList({ view, accountId, folderId, inTrash, inJunk, q, sele
     const [a, b] = end < d.start ? [end, d.start] : [d.start, end];
     const next = new Set(d.base);
     for (const t of list.slice(a, b + 1)) {
-      if (d.on) next.add(t.threadId);
-      else next.delete(t.threadId);
+      if (d.on) next.add(t.rowId);
+      else next.delete(t.rowId);
     }
     setChecked(next);
-    anchor.current = list[end]?.threadId ?? anchor.current;
+    anchor.current = list[end]?.rowId ?? anchor.current;
   };
 
-  const startDrag = (e: React.PointerEvent, threadId: string) => {
+  const startDrag = (e: React.PointerEvent, rowId: string) => {
     if (e.button !== 0 || e.pointerType !== 'mouse' || e.shiftKey || e.metaKey || e.ctrlKey) return;
-    const start = indexById.get(threadId);
+    const start = indexById.get(rowId);
     if (start === undefined) return;
-    drag.current = { start, base: new Set(checked), on: !checked.has(threadId), x: e.clientX, y: e.clientY, active: false };
+    drag.current = { start, base: new Set(checked), on: !checked.has(rowId), x: e.clientX, y: e.clientY, active: false };
     const move = (ev: PointerEvent) => {
       const d = drag.current;
       if (!d) return;
@@ -335,6 +426,7 @@ export function ThreadList({ view, accountId, folderId, inTrash, inJunk, q, sele
 
   const onScroll = (e: React.UIEvent<HTMLElement>) => {
     const el = e.currentTarget;
+    longPress.cancel();
     if (menu) setMenu(null);
     scrollTop.current = el.scrollTop;
     if (el.scrollHeight - el.scrollTop - el.clientHeight < 300 && query.hasNextPage && !query.isFetchingNextPage) {
@@ -342,20 +434,28 @@ export function ThreadList({ view, accountId, folderId, inTrash, inJunk, q, sele
     }
   };
 
-  const renderItem = (th: ThreadSummary) => {
-    const isChecked = checked.has(th.threadId);
+  const renderItem = (th: MailRow) => {
+    const isChecked = checked.has(th.rowId);
     return (
       <div
-        className={`thread-item${th.threadId === selected ? ' active' : ''}${isChecked ? ' checked' : ''}${th.threadId === menuTarget ? ' context' : ''}${th === items[0] ? ' first' : ''}${th === items.at(-1) ? ' last' : ''}`}
-        data-index={indexById.get(th.threadId)}
-        onPointerDown={(e) => startDrag(e, th.threadId)}
+        className={`thread-item${th.rowId === selected ? ' active' : ''}${isChecked ? ' checked' : ''}${th.rowId === menuTarget ? ' context' : ''}${th === items[0] ? ' first' : ''}${th === items.at(-1) ? ' last' : ''}`}
+        data-index={indexById.get(th.rowId)}
+        onPointerDownCapture={longPress.reset}
+        onPointerDown={(e) => {
+          startDrag(e, th.rowId);
+          if (e.pointerType === 'touch' && e.isPrimary) longPress.start(e, () => toggle(th.rowId, false));
+        }}
+        onPointerMove={longPress.move}
+        onPointerUp={longPress.cancel}
+        onPointerCancel={longPress.cancel}
         onContextMenu={(e) => openMenu(e, th)}
+        onClickCapture={longPress.captureClick}
         onClick={(e) => {
           if (suppressClick.current) return;
           // 已经在多选时，点击整行等于勾选，避免误打开
-          if (checked.size && !e.metaKey && !e.ctrlKey) return toggle(th.threadId, e.shiftKey);
-          if (e.metaKey || e.ctrlKey || e.shiftKey) return toggle(th.threadId, e.shiftKey);
-          onSelect(th.threadId);
+          if (checked.size && !e.metaKey && !e.ctrlKey) return toggle(th.rowId, e.shiftKey);
+          if (e.metaKey || e.ctrlKey || e.shiftKey) return toggle(th.rowId, e.shiftKey);
+          onSelect(th);
         }}
       >
         {/* 点头像选中，选中后头像换成对勾 */}
@@ -363,10 +463,11 @@ export function ThreadList({ view, accountId, folderId, inTrash, inJunk, q, sele
           type="button"
           className="thread-lead"
           aria-pressed={isChecked}
-          aria-label={isChecked ? t.threads.deselect : t.threads.select}
+          aria-label={isChecked ? t.threads.deselect : wording.select}
+          onPointerDown={(e) => e.stopPropagation()}
           onClick={(e) => {
             e.stopPropagation();
-            if (!suppressClick.current) toggle(th.threadId, e.shiftKey);
+            if (!suppressClick.current) toggle(th.rowId, e.shiftKey);
           }}
         >
           {isChecked ? (
@@ -380,6 +481,106 @@ export function ThreadList({ view, accountId, folderId, inTrash, inJunk, q, sele
         <ThreadRowContent thread={th} accounts={threadAccounts(th.accountIds, accountById, scopedToSingle)} />
       </div>
     );
+  };
+
+  const singleChecked = checkedItems.length === 1 ? checkedItems[0]! : null;
+  const singleWaiting = singleChecked?.waiting;
+  const singleFollowUpActive = singleWaiting?.followUp?.status === 'open' || singleWaiting?.followUp?.status === 'due';
+  const batchMoreItems: MenuProps['items'] = (() => {
+    if (!checkedItems.length || !showTouchMenu) return [];
+    const labelItems: NonNullable<MenuProps['items']> = labels.data?.length
+      ? labels.data.map((l) => {
+          const all = checkedItems.every((x) => x.labels.some((b) => b.id === l.id));
+          return {
+            key: `label:${l.id}`,
+            label: labelName(l),
+            icon: (
+              <span className="ctx-label-icon">
+                {all ? <CheckOutlined /> : <i style={{ background: (token as unknown as Record<string, string>)[l.color] ?? token.colorPrimary }} />}
+              </span>
+            ),
+          };
+        })
+      : [{ key: 'labels:manage', label: t.threads.ctx.noLabels }];
+
+    return [
+      ...(singleChecked
+        ? [
+            { key: 'open', label: t.threads.ctx.open, icon: <FolderOpenOutlined /> },
+            { key: 'reply', label: t.reader.reply, icon: <RollbackOutlined /> },
+            { key: 'replyAll', label: t.reader.replyAll, icon: <TeamOutlined /> },
+            { key: 'forward', label: t.reader.forward, icon: <ShareAltOutlined /> },
+            { type: 'divider' as const },
+          ]
+        : []),
+      ...(anyNeedsReply
+        ? [{ key: 'dismiss_needs_reply', label: t.threads.ctx.dismissNeedsReply, icon: <CheckOutlined /> }]
+        : anyReplyDismissed
+          ? [{ key: 'restore_needs_reply', label: t.threads.ctx.restoreNeedsReply, icon: <UndoOutlined /> }]
+          : []),
+      { key: 'labels', label: t.threads.ctx.labels, icon: <TagOutlined />, children: labelItems },
+      ...(singleWaiting
+        ? [
+            {
+              key: 'followUp',
+              label: t.threads.ctx.followUp,
+              icon: <BellOutlined />,
+              children: [
+                ...FOLLOW_UP_PRESETS.map((d) => ({ key: `fu:${d}`, label: t.followUp.presets[d] })),
+                { type: 'divider' as const },
+                singleFollowUpActive ? { key: 'fu:clear', label: t.followUp.cancel } : { key: 'fu:done', label: t.followUp.noNeed },
+              ],
+            },
+          ]
+        : []),
+      ...(singleChecked?.from.address
+        ? [
+            { type: 'divider' as const },
+            { key: 'sender', label: t.threads.ctx.fromSender, icon: <SearchOutlined /> },
+            { key: 'copy', label: t.threads.ctx.copyAddress, icon: <CopyOutlined /> },
+          ]
+        : []),
+    ];
+  })();
+
+  const onBatchMoreClick = (key: string) => {
+    if (key === 'open' && singleChecked) {
+      setChecked(new Set());
+      onSelect(singleChecked);
+      return;
+    }
+    if ((key === 'reply' || key === 'replyAll' || key === 'forward') && singleChecked) {
+      compose({ mode: key, sourceMessageId: singleChecked.latestMessageId });
+      return;
+    }
+    if (key === 'dismiss_needs_reply' || key === 'restore_needs_reply') {
+      void runBatch(key);
+      return;
+    }
+    if (key === 'labels:manage') {
+      navigate('/ai/labels');
+      return;
+    }
+    if (key.startsWith('label:')) {
+      void toggleBatchLabel(Number(key.slice(6)));
+      return;
+    }
+    if (key.startsWith('fu:') && singleWaiting) {
+      void runBatchFollowUp(singleWaiting.messageId, key.slice(3));
+      return;
+    }
+    const address = singleChecked?.from.address;
+    if (!address) return;
+    if (key === 'sender') {
+      navigate(`/mail?view=all&q=${encodeURIComponent(`from:${address}`)}`);
+      return;
+    }
+    if (key === 'copy') {
+      void navigator.clipboard.writeText(address).then(
+        () => message.success(t.threads.ctx.copied(address)),
+        (e: Error) => message.error(e.message),
+      );
+    }
   };
 
   const batchButton = (action: ThreadBatchAction, title: string, icon: React.ReactNode, danger?: boolean) => (
@@ -402,6 +603,7 @@ export function ThreadList({ view, accountId, folderId, inTrash, inJunk, q, sele
     <Flex
       align="center"
       gap={8}
+      className={`thread-toolbar${checked.size ? ' is-batch' : ''}`}
       style={{
         height: 40,
         padding: '0 10px 0 13px',
@@ -414,22 +616,36 @@ export function ThreadList({ view, accountId, folderId, inTrash, inJunk, q, sele
         checked={allChecked}
         disabled={!items.length}
         indeterminate={checked.size > 0 && !allChecked}
-        aria-label={t.threads.selectAll}
-        onChange={(e) => setChecked(e.target.checked ? new Set(items.map((x) => x.threadId)) : new Set())}
+        aria-label={wording.selectAll}
+        onChange={(e) => setChecked(e.target.checked ? new Set(items.map((x) => x.rowId)) : new Set())}
       />
       {checked.size ? (
         <>
-          <Typography.Text strong aria-label={t.threads.selected(checked.size)} style={{ whiteSpace: 'nowrap' }}>
-            <span className="thread-selected-label">{t.threads.selected(checked.size)}</span>
+          <Typography.Text strong ellipsis aria-label={wording.selected(checked.size)} style={{ minWidth: 0, flex: '0 1 auto', whiteSpace: 'nowrap' }}>
+            <span className="thread-selected-label">{wording.selected(checked.size)}</span>
             <span className="thread-selected-count">{checked.size}</span>
           </Typography.Text>
-          <Flex gap={2} style={{ marginLeft: 'auto' }}>
+          <Flex gap={isMobile ? 0 : 2} align="center" style={{ marginLeft: 'auto', flex: 'none' }}>
             {inJunk ? batchButton('inbox', t.threads.moveToInbox, <InboxOutlined />) : batchButton('archive', t.threads.archive, <ContainerOutlined />)}
             {inTrash ? batchButton('delete', t.threads.deleteForever, <DeleteOutlined />, true) : batchButton('trash', t.threads.trash, <DeleteOutlined />)}
             {anyUnread ? batchButton('read', t.threads.markRead, <EyeOutlined />) : batchButton('unread', t.threads.markUnread, <EyeInvisibleOutlined />)}
             {anyUnstarred
               ? batchButton('star', t.threads.star, <StarOutlined />)
               : batchButton('unstar', t.threads.unstar, <StarFilled style={{ color: token.colorWarning }} />)}
+            {showTouchMenu && (
+              <Dropdown
+                trigger={['click']}
+                placement="bottomRight"
+                menu={{
+                  items: batchMoreItems,
+                  onClick: ({ key }) => onBatchMoreClick(key),
+                  triggerSubMenuAction: 'click',
+                  builtinPlacements: SUBMENU_PLACEMENTS,
+                }}
+              >
+                <Button type="text" size="small" icon={<MoreOutlined />} aria-label={t.threads.moreActions} disabled={!!acting} />
+              </Dropdown>
+            )}
             <Tooltip title={t.threads.deselectEsc}>
               <Button type="text" size="small" icon={<CloseOutlined />} aria-label={t.threads.deselect} onClick={() => setChecked(new Set())} />
             </Tooltip>
@@ -438,8 +654,8 @@ export function ThreadList({ view, accountId, folderId, inTrash, inJunk, q, sele
       ) : (
         <>
           <Typography.Text type="secondary" ellipsis style={{ fontSize: 12, flex: 1, minWidth: 0 }}>
-            {query.hasNextPage ? t.threads.loaded(items.length) : t.threads.total(items.length)}
-            {items.length > 0 && <span className="thread-drag-hint"> · {t.threads.dragHint}</span>}
+            {query.hasNextPage ? wording.loaded(items.length) : wording.total(items.length)}
+            {items.length > 0 && !isMobile && !isCoarsePointer && <span className="thread-drag-hint"> · {t.threads.dragHint}</span>}
           </Typography.Text>
           {filterable && (
             <Segmented
@@ -470,9 +686,9 @@ export function ThreadList({ view, accountId, folderId, inTrash, inJunk, q, sele
   );
 
   return (
-    <Flex vertical className="thread-panel" style={{ height: '100%' }}>
+    <Flex vertical className="thread-panel" style={{ height: '100%', flex: 1, minHeight: 0 }}>
       {toolbar}
-      <ThreadContextMenu target={menu} inTrash={inTrash} inJunk={inJunk} onClose={() => setMenu(null)} onOpen={onSelect} runBatch={(a, ids) => void runBatch(a, ids)} />
+      <ThreadContextMenu single={single} target={menu} inTrash={inTrash} inJunk={inJunk} onClose={() => setMenu(null)} onOpen={onSelect} runBatch={runBatch} />
       <div ref={boxRef} className={`thread-list${dragging ? ' dragging' : ''}`} style={{ flex: 1, minHeight: 0, overflow: 'hidden' }}>
         {query.isPending ? (
           <Flex align="center" justify="center" style={{ height: '100%' }}>
@@ -487,7 +703,7 @@ export function ThreadList({ view, accountId, folderId, inTrash, inJunk, q, sele
             <Empty
               description={
                 unread ? (
-                  t.threads.noUnread
+                  wording.noUnread
                 ) : q ? (
                   t.threads.noMatches
                 ) : view === 'waiting' && !accountId && !folderId ? (
@@ -511,13 +727,13 @@ export function ThreadList({ view, accountId, folderId, inTrash, inJunk, q, sele
           </Flex>
         ) : (
           height > 0 && (
-            <Listy<ThreadSummary>
+            <Listy<MailRow>
               ref={listRef}
               key={listKey}
               virtual
               height={height}
               items={items}
-              rowKey="threadId"
+              rowKey="rowId"
               classNames={{ item: 'thread-row' }}
               itemRender={renderItem}
               onScroll={onScroll}

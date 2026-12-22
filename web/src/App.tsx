@@ -5,6 +5,7 @@ import { useEffect } from 'react';
 import { Navigate, Route, Routes, useLocation } from 'react-router';
 import { api, type CurrentUser } from './api';
 import { getLocale, isLocale, setLocale } from './i18n';
+import { hideSplash } from './lib/splash';
 import { AppLayout } from './components/AppLayout';
 import { AuthPage } from './pages/AuthPage';
 import { DashboardPage } from './pages/DashboardPage';
@@ -53,6 +54,10 @@ export function App() {
     if (isLocale(saved) && saved !== getLocale()) setLocale(saved);
   }, [saved]);
   const { pathname } = useLocation();
+  const ready = !status.isPending || pathname === '/oauth/result';
+  useEffect(() => {
+    if (ready) hideSplash();
+  }, [ready]);
 
   // 授权结果页不经过登录，「登录已过期」这类错误也要能看到
   if (pathname === '/oauth/result') return <OAuthResultPage />;
@@ -77,7 +82,7 @@ export function App() {
       <Route path="/settings/audit" element={<Navigate to="/audit" replace />} />
       <Route element={<AppLayout userId={status.data.user.id} username={status.data.user.username} />}>
         <Route path="/" element={<OverviewPage username={status.data.user.username} />} />
-        <Route path="/mail" element={<MailPage />} />
+        <Route path="/mail" element={<MailPage user={status.data.user} />} />
         <Route path="/outbox" element={<OutboxPage />} />
         <Route path="/dashboard" element={<DashboardPage />} />
         <Route path="/subscriptions" element={<SubscriptionsPage />} />

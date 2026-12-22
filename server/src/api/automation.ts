@@ -24,6 +24,7 @@ import {
   saveAnalysisSettings,
   testAiConfig,
 } from '../services/ai.js';
+import { checkAiBudget, getAiBudget, saveAiBudget } from '../services/ai-budget.js';
 import { aiChannelStatus } from '../services/ai-limit.js';
 import { recostAiRequests, referencePrices } from '../services/ai-prices.js';
 import { AI_PURPOSES, AI_STATS_RANGES, getAiStats, listAiRequests, type AiStatsRange } from '../services/ai-usage.js';
@@ -39,6 +40,7 @@ import {
   sendToChannel,
 } from '../services/notify.js';
 import { analysisStatus, backfillInsights } from '../services/pipeline.js';
+import { vapidPublicKey } from '../services/webpush.js';
 import { assertRuleScope, createRule, deleteRule, getVisibleRule, listRules, ruleInput, ruleVisible, testRule, updateRule } from '../services/rules.js';
 
 const price = z.number().min(0).max(100_000);
@@ -143,7 +145,7 @@ async function draftChannel(input: z.infer<typeof aiChannelInput>) {
   };
 }
 
-const channelInput = z.object({
+const channelFields = z.object({
   name: z
     .string()
     .trim()
@@ -151,9 +153,12 @@ const channelInput = z.object({
     .max(100),
   type: z.enum(CHANNEL_TYPES as [string, ...string[]]),
   config: z.record(z.string(), z.unknown()),
-  events: z.array(z.enum(EVENT_NAMES as [string, ...string[]])).default([]),
-  enabled: z.boolean().default(true),
+  events: z.array(z.enum(EVENT_NAMES as [string, ...string[]])),
+  enabled: z.boolean(),
 });
+
+// 创建时 events 默认为空、enabled 默认启用；修改用不带默认值的 channelFields.partial()，没提交的字段保持不变
+const channelInput = channelFields.extend({ events: channelFields.shape.events.default([]), enabled: channelFields.shape.enabled.default(true) });
 
 function publicChannel(ch: Channel) {
   const { configEnc: _enc, ...rest } = ch;
@@ -212,6 +217,7 @@ export const automationAdminRoutes = new Hono<AppEnv>()
       .parse(await c.req.json());
     const ch = await draftChannel(body.channel);
     if (ch.provider === 'anthropic' && !ch.apiKey) return c.json({ ok: false, error: L('请先填写 API Key', 'Enter the API key first') });
+    await checkAiBudget(c.req.header('X-DaMail-AI-Budget') === 'confirm');
     try {
       return c.json({
         ok: true,
@@ -275,6 +281,12 @@ export const automationAdminRoutes = new Hono<AppEnv>()
       throw new ActionError((err as Error).message, 400);
     }
   })
+  .get('/ai/budget', async (c) => c.json(await getAiBudget()))
+  .put('/ai/budget', async (c) => {
+    const budget = await saveAiBudget(await c.req.json());
+    audit(actorOf(c.var.auth), 'settings.ai.budget', { detail: budget.config });
+    return c.json(budget);
+  })
   .get('/ai/stats', async (c) => {
     const days = Number(c.req.query('days') ?? 7);
     if (!AI_STATS_RANGES.includes(days as AiStatsRange)) throw new ActionError(L('days 只能是 1 / 7 / 30 / 90', 'days must be 1 / 7 / 30 / 90'), 400);
@@ -287,7 +299,9 @@ export const automationAdminRoutes = new Hono<AppEnv>()
       .parse(await c.req.json().catch(() => ({})));
     const cfg = await getAiConfig();
     if (!cfg.enabled || !cfg.apiKey) throw new ActionError(L('请先启用 AI 并保存 API Key', 'Enable AI and save an API key first'), 400);
-    return c.json(await backfillInsights(limit, accountIds));
+    const confirmed = c.req.header('X-DaMail-AI-Budget') === 'confirm';
+    await checkAiBudget(confirmed);
+    return c.json(await backfillInsights(limit, accountIds, confirmed));
   })
   .get('/ai/analysis', async (c) => {
     const s = await getAiSettings();
@@ -345,6 +359,8 @@ export const automationAdminRoutes = new Hono<AppEnv>()
     const rows = await db.select().from(channels).orderBy(channels.id);
     return c.json({ items: rows.map(publicChannel), events: eventLabels(), types: CHANNEL_TYPES });
   })
+  // Web Push 客户端（如通过 UnifiedPush 注册的安卓应用）订阅前要先取实例的 VAPID 公钥；第一次调用时生成密钥对
+  .get('/channels/webpush/vapid', async (c) => c.json({ publicKey: await vapidPublicKey() }))
   .post('/channels', async (c) => {
     const data = channelInput.parse(await c.req.json());
     const cfg = parseChannelConfig(data.type, data.config);
@@ -358,7 +374,7 @@ export const automationAdminRoutes = new Hono<AppEnv>()
   .patch('/channels/:id', async (c) => {
     const ch = await db.query.channels.findFirst({ where: eq(channels.id, Number(c.req.param('id'))) });
     if (!ch) return c.json({ error: L('渠道不存在', 'Channel not found') }, 404);
-    const data = channelInput.partial().parse(await c.req.json());
+    const data = channelFields.partial().parse(await c.req.json());
     const patch: Partial<typeof channels.$inferInsert> = {};
     if (data.name !== undefined) patch.name = data.name;
     if (data.events !== undefined) patch.events = data.events;
@@ -379,7 +395,9 @@ export const automationAdminRoutes = new Hono<AppEnv>()
     const body = await c.req.json();
     const existing = body.id ? await db.query.channels.findFirst({ where: eq(channels.id, Number(body.id)) }) : undefined;
     const type = existing?.type ?? String(body.type);
-    const cfg = parseChannelConfig(type, existing && body.config ? mergeConfig(existing, body.config) : (body.config ?? {}));
+    // 设备注册的渠道（webpush）没有可编辑的字段，编辑时测试不带配置，沿用已保存的
+    const input = existing ? (body.config ? mergeConfig(existing, body.config) : readChannelConfig(existing)) : (body.config ?? {});
+    const cfg = parseChannelConfig(type, input);
     const ch = {
       ...(existing ?? { id: 0, name: 'test', events: [], enabled: true, createdAt: new Date() }),
       type,
