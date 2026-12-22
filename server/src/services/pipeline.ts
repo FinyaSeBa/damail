@@ -204,6 +204,12 @@ async function runActions(
           break;
         case 'notify':
           if (a.channelId && !notified.has(a.channelId)) {
+            // 停用的渠道不排任务，也就不会留下推送记录
+            const ch = await db.query.channels.findFirst({ columns: { enabled: true }, where: eq(channels.id, a.channelId) });
+            if (ch && !ch.enabled) {
+              done.push('notify:跳过(渠道已停用)');
+              continue;
+            }
             notified.add(a.channelId);
             const notice = messageNotice(m, insight, 'message.received', mailbox, security);
             await notifyChannel(a.channelId, { ...notice, event: 'rule.matched', data: { ...notice.data, rule: { id: rule.id, name: rule.name } } });

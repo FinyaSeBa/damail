@@ -157,6 +157,9 @@ const channelFields = z.object({
   enabled: z.boolean(),
 });
 
+// 执行时发现渠道已停用而跳过的任务并没有推送，不算推送记录
+const notSkipped = sql`${jobs.result}->>'skipped' IS NULL`;
+
 // 创建时 events 默认为空、enabled 默认启用；修改用不带默认值的 channelFields.partial()，没提交的字段保持不变
 const channelInput = channelFields.extend({ events: channelFields.shape.events.default([]), enabled: channelFields.shape.enabled.default(true) });
 
@@ -431,7 +434,7 @@ export const automationAdminRoutes = new Hono<AppEnv>()
         title: sql<string>`${jobs.payload}->'notice'->>'title'`,
       })
       .from(jobs)
-      .where(sql`${jobs.type} = 'notify' AND (${jobs.payload}->>'channelId')::int = ${Number(c.req.param('id'))}`)
+      .where(and(sql`${jobs.type} = 'notify' AND (${jobs.payload}->>'channelId')::int = ${Number(c.req.param('id'))}`, notSkipped))
       .orderBy(desc(jobs.id))
       .limit(30);
     return c.json(rows);
@@ -447,7 +450,7 @@ export const automationAdminRoutes = new Hono<AppEnv>()
         limit: z.coerce.number().int().min(1).max(200).default(50),
       })
       .parse(c.req.query());
-    const conds = [eq(jobs.type, 'notify')];
+    const conds = [eq(jobs.type, 'notify'), notSkipped];
     if (q.channelId !== undefined) conds.push(sql`(${jobs.payload}->>'channelId')::int = ${q.channelId}`);
     if (q.status !== undefined) conds.push(eq(jobs.status, q.status));
     if (q.event !== undefined) conds.push(sql`${jobs.payload}->'notice'->>'event' = ${q.event}`);
