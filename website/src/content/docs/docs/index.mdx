@@ -42,7 +42,7 @@ DaMail is a Node.js service plus a PostgreSQL database, shipped as one Docker im
 
 - **Server**: Hono, Drizzle ORM and imapflow — sync, sending, the AI job queue, MCP and the REST API
 - **Web app**: React and Ant Design, served by the server
-- **Data**: the mail index and settings live in PostgreSQL, raw messages and attachments in the data directory; mailbox credentials are encrypted with `MASTER_KEY`
+- **Data**: the mail index and settings live in PostgreSQL, raw messages and attachments in the data directory; mailbox credentials are encrypted with `MASTER_KEY`, mail content is not (see [Data encryption](/docs/quick-start/#data-encryption))
 
 ## Start here
 

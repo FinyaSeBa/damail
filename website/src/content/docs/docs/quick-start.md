@@ -129,3 +129,18 @@ An alert shows the sender and subject for a single message or a summary for a ba
 ## Backups
 
 Back up the PostgreSQL volume (`db-data`), the DaMail data volume (`app-data`, raw messages and attachments) and your `.env`.
+
+Volume backups contain unencrypted mail, so encrypt them before uploading them to cloud or other external storage. `.env` contains `MASTER_KEY`, so keep it apart from the volume backups. Anyone who has both can also decrypt your mailbox passwords and other saved credentials.
+
+## Data encryption
+
+| Storage | Data |
+|---|---|
+| Encrypted with `MASTER_KEY` | Mailbox passwords, app passwords and OAuth tokens; AI provider API keys and headers; proxy passwords; notification channel settings |
+| Salted hash only | DaMail login passwords, which cannot be recovered |
+| Not encrypted | Subjects, message bodies, contacts and drafts in the database; raw messages (`raw`) and draft attachments (`uploads`) in the data directory |
+
+DaMail has to read your mail to sync, search and display it, so the key must be on the same machine as the app. Encrypting mail inside DaMail would therefore not stop someone who controls the server. To protect mail content:
+
+- **Encrypt the disk** with LUKS on Linux, BitLocker on Windows or FileVault on macOS. This protects your data if a drive or computer is lost. Make sure the Docker volumes are on the encrypted disk.
+- **Restrict access.** Default Docker volumes can usually be read only by administrators. If you map `/data` to a folder of your own, set its permissions so that only administrators and the account DaMail runs as (UID 1000 in the official image) can open it.
