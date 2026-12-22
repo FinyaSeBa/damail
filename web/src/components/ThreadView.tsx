@@ -16,6 +16,8 @@ import {
   RollbackOutlined,
   SearchOutlined,
   ShareAltOutlined,
+  SortAscendingOutlined,
+  SortDescendingOutlined,
   StarFilled,
   StarOutlined,
   TeamOutlined,
@@ -43,6 +45,9 @@ import {
 import { t } from '../i18n';
 import { folderLabel, formatAddress, formatSize, fromNow, fullDate, shortDate } from '../lib/format';
 import { FileIcon } from '../lib/fileIcon';
+import { createPref } from '../lib/pref';
+import { cacheResolvedThread, readerKey } from '../lib/readerCache';
+import { orderMessages, type ThreadOrder } from '../lib/threadOrder';
 import { useFolders } from '../hooks/data';
 import { useIsCoarsePointer, useIsCompact, useIsMobile } from '../hooks/viewport';
 import { AddressPopover, PlaceLink } from './AddressPopover';
@@ -417,7 +422,7 @@ function MessageCard({
 }
 
 /** 会话里尚未发出的草稿 / 待审批邮件 */
-function ThreadDrafts({ threadId }: { threadId: string }) {
+function ThreadDrafts({ threadId, messageId }: { threadId: string; messageId?: number }) {
   const compose = useCompose();
   const isMobile = useIsMobile();
   const drafts = useQuery({
@@ -427,7 +432,7 @@ function ThreadDrafts({ threadId }: { threadId: string }) {
   if (!drafts.data?.length) return null;
   return (
     <>
-      {drafts.data.map((d) => (
+      {drafts.data.filter((d) => !messageId || d.sourceMessageId === messageId).map((d) => (
         <Card key={d.id} size="small" className="thread-draft-card" style={{ marginBottom: 12, borderStyle: 'dashed' }}>
           <Flex align="center" gap={8} wrap={isMobile} className="thread-draft-row">
             <Tag color={DRAFT_STATUS_COLOR[d.status]} style={{ marginInlineEnd: 0 }}>
@@ -450,17 +455,24 @@ function ThreadDrafts({ threadId }: { threadId: string }) {
   );
 }
 
+/** 会话内邮件的展示顺序，对所有会话生效 */
+const orderPref = createPref<ThreadOrder>('damail.threadOrder', ['asc', 'desc'], 'desc');
+
 /** 阅读区的整会话操作，在全部邮箱视图里同样作用到其他邮箱里同一封邮件的会话 */
 const COPY_ACTIONS = new Set<BatchAction>(['read', 'unread', 'star', 'unstar', 'archive', 'inbox', 'trash', 'delete']);
 
 export function ThreadView({
   threadId,
+  messageId,
+  onResolveThread,
   inTrash,
   merged,
   onBack,
   onDone,
 }: {
   threadId: string;
+  messageId?: number;
+  onResolveThread: (id: string) => void;
   inTrash?: boolean;
   // 全部邮箱视图：列表里同一封邮件的几个邮箱副本合成了一条
   merged?: boolean;
@@ -473,27 +485,41 @@ export function ThreadView({
   const compose = useCompose();
   const isMobile = useIsMobile();
   const query = useQuery({
-    queryKey: ['thread', threadId],
-    queryFn: () => api<Thread>(`/api/v1/threads/${encodeURIComponent(threadId)}`),
+    queryKey: readerKey(threadId, messageId),
+    queryFn: async (): Promise<Thread> => {
+      if (!messageId) return api<Thread>(`/api/v1/threads/${encodeURIComponent(threadId)}`);
+      // 逐封阅读只请求所选邮件，自动已读、删除、星标都只作用于这一封。
+      const m = await api<MessageDetail>(`/api/v1/messages/${messageId}`);
+      return { threadId: m.threadId, subject: m.subject, messages: [m] };
+    },
   });
   const [expanded, setExpanded] = useState<Set<number>>(new Set());
   const [acting, setActing] = useState<string | null>(null);
+  const order = orderPref.use();
   // 邮件头部的右键菜单（正文保留浏览器自己的菜单，方便复制文字）
   const [msgMenu, setMsgMenu] = useState<MessageMenuTarget | null>(null);
   const closeMsgMenu = useCallback(() => setMsgMenu(null), []);
+
+  // 合并前的链接可能仍在通知和报告里。切到真实会话后再展示和标记已读。
+  const aliasTarget = query.data && query.data.threadId !== threadId ? query.data : undefined;
+  useEffect(() => {
+    if (!aliasTarget || query.isFetching) return;
+    cacheResolvedThread(qc, aliasTarget, messageId, query.dataUpdatedAt);
+    onResolveThread(aliasTarget.threadId);
+  }, [aliasTarget, query.isFetching, query.dataUpdatedAt, qc, messageId, onResolveThread]);
 
   // 打开会话时把未读邮件标为已读（每个会话只自动标一次，之后手动标未读不会被立刻改回）
   const markedRead = useRef(false);
   useEffect(() => {
     const unread = (query.data?.messages ?? []).filter((m) => !m.seen).map((m) => m.id);
-    if (markedRead.current || !query.data) return;
+    if (markedRead.current || !query.data || aliasTarget) return;
     markedRead.current = true;
     const copies = merged ? (query.data.copyThreadIds ?? []) : [];
     if (!unread.length && !copies.length) return;
     Promise.all([unread.length && batchAction(unread, 'read'), copies.length && threadBatchAction(copies, 'read')])
       .then(() => qc.invalidateQueries({ queryKey: ['threads'] }))
       .catch((e: Error) => message.warning(t.reader.markReadFailed(e.message)));
-  }, [query.data, qc, message, merged]);
+  }, [query.data, qc, message, merged, aliasTarget]);
 
   // done：成功后提示并离开这个会话（onDone）；返回是否成功
   const act = async (action: BatchAction, ids: number[], done?: string) => {
@@ -505,7 +531,7 @@ export function ThreadView({
       const [res] = await Promise.all([ids.length ? batchAction(ids, action) : null, copies.length && threadBatchAction(copies, action as ThreadBatchAction)]);
       await Promise.all([
         qc.invalidateQueries({ queryKey: ['threads'] }),
-        qc.invalidateQueries({ queryKey: ['thread', threadId] }),
+        qc.invalidateQueries({ queryKey: readerKey(threadId) }),
         ...(action === 'dismiss_needs_reply' || action === 'restore_needs_reply' ? [qc.invalidateQueries({ queryKey: ['analytics'] })] : []),
       ]);
       if (done) {
@@ -529,7 +555,7 @@ export function ThreadView({
       await batchAction([messageId], action);
       await Promise.all([
         qc.invalidateQueries({ queryKey: ['threads'] }),
-        qc.invalidateQueries({ queryKey: ['thread', threadId] }),
+        qc.invalidateQueries({ queryKey: readerKey(threadId) }),
         qc.invalidateQueries({ queryKey: ['analytics'] }),
       ]);
       message.success(dismissed ? t.insight.markedNoReplyNeeded : t.insight.restoredNeedsReply);
@@ -550,7 +576,7 @@ export function ThreadView({
     });
   }, [query.data]);
 
-  if (query.isPending) {
+  if (query.isPending || aliasTarget) {
     return (
       <Flex vertical style={{ height: '100%', flex: 1, minHeight: 0, background: token.colorBgContainer }}>
         {isMobile && onBack && (
@@ -580,6 +606,14 @@ export function ThreadView({
   }
 
   const { messages, subject } = query.data;
+  const ordered = orderMessages(messages, order);
+  // 点击后切换到的顺序
+  const orderLabel = order === 'desc' ? t.reader.showOldestFirst : t.reader.showNewestFirst;
+  const orderIcon = order === 'desc' ? <SortDescendingOutlined /> : <SortAscendingOutlined />;
+  const toggleOrder = () => orderPref.set(order === 'desc' ? 'asc' : 'desc');
+  // 草稿和待审批邮件始终紧挨最新一封
+  const draftsFirst = messages.length > 1 && order === 'desc';
+  const drafts = <ThreadDrafts threadId={query.data.threadId} messageId={messageId} />;
   const last = messages[messages.length - 1]!;
   const allExpanded = messages.every((m) => expanded.has(m.id));
   const onExpandAll = (open: boolean) => setExpanded(new Set(open ? messages.map((m) => m.id) : []));
@@ -621,6 +655,7 @@ export function ThreadView({
         ...(messages.length > 1
           ? [
               { type: 'divider' as const },
+              { key: 'order', label: orderLabel, icon: orderIcon },
               allExpanded
                 ? { key: 'collapseAll', label: t.reader.ctx.collapseAll, icon: <VerticalAlignMiddleOutlined /> }
                 : { key: 'expandAll', label: t.reader.ctx.expandAll, icon: <ColumnHeightOutlined /> },
@@ -633,6 +668,7 @@ export function ThreadView({
     if (key === 'archive') return void act('archive', inboxIds, t.reader.archived);
     if (key === 'unread') return void act('unread', [last.id], t.reader.markedUnread);
     if (key === 'raw') return downloadRawMessage(last.id);
+    if (key === 'order') return toggleOrder();
     if (key === 'expandAll' || key === 'collapseAll') return onExpandAll(key === 'expandAll');
   };
 
@@ -718,6 +754,11 @@ export function ThreadView({
                 {t.reader.messageCount(messages.length)}
               </Typography.Text>
             )}
+            {messages.length > 1 && (
+              <Tooltip title={orderLabel}>
+                <Button type="text" aria-label={orderLabel} icon={orderIcon} onClick={toggleOrder} />
+              </Tooltip>
+            )}
             {junkIds.length > 0 && (
               <Tooltip title={t.reader.moveToInbox}>
                 <Button type="text" icon={<InboxOutlined />} loading={acting === 'inbox'} onClick={() => act('inbox', junkIds, t.reader.movedToInbox)} />
@@ -763,7 +804,8 @@ export function ThreadView({
             {messages.length > 1 && <Tag className="thread-subject-count">{t.reader.messageCount(messages.length)}</Tag>}
           </div>
         )}
-        {messages.map((m) => (
+        {draftsFirst && drafts}
+        {ordered.map((m) => (
           <MessageCard
             key={m.id}
             message={m}
@@ -791,7 +833,7 @@ export function ThreadView({
             }
           />
         ))}
-        <ThreadDrafts threadId={threadId} />
+        {!draftsFirst && drafts}
       </div>
       <MessageContextMenu
         target={msgMenu}
