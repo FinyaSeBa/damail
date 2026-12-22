@@ -47,7 +47,10 @@ const FOLDER_ALIASES = new Map([
  * 服务器没有标记、imapflow 也没认出来的归档和已删除文件夹，按名称补上 specialUse。
  * 只补缺少的类型，并且只看顶层或 INBOX 下一级，避免把「项目/已归档」这类自建文件夹当成系统文件夹
  */
-export function fillSpecialUse<T extends Pick<ListResponse, 'name' | 'parent' | 'specialUse'>>(list: T[]): T[] {
+export function fillSpecialUse<T extends Pick<ListResponse, 'name' | 'parent' | 'specialUse' | 'specialUseSource'>>(listed: T[]): T[] {
+  // Gmail 没有归档文件夹，imapflow 按名称认出来的（如「存档」）都是用户自建的标签
+  const gmail = listed.some((f) => f.specialUse === '\\All' && /^\[(Gmail|Google Mail)\]$/.test(f.parent[0] ?? ''));
+  const list = gmail ? listed.map((f) => (f.specialUse === '\\Archive' && f.specialUseSource === 'name' ? { ...f, specialUse: undefined } : f)) : listed;
   const assigned = new Set(list.map((f) => f.specialUse));
   // Gmail 归档就是移到「所有邮件」，不能改成移到用户自建的同名标签
   if (assigned.has('\\All')) assigned.add('\\Archive');

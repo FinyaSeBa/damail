@@ -66,5 +66,6 @@ Click **Save** to use this order on every device where you sign in. New accounts
 
 - Inboxes use IMAP IDLE, so new mail arrives within a second; junk is checked every minute (verification codes often land there); other folders are polled
 - Read, starred and deleted states sync back from the server, and changes in DaMail (read, starred, archive, delete, move) are written to the server
+- Archiving in a Gmail account works as it does in Gmail: mail leaves the inbox and stays in All Mail. All Mail is not synced by default, so archived mail no longer appears in DaMail unless you turn on sync for it
 - Delete only moves mail to Trash; nothing is permanently deleted
 - Connections reconnect automatically with exponential backoff

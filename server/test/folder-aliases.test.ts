@@ -8,9 +8,9 @@ let env: Env;
 before(async () => { env = await setup(); });
 after(() => env.close());
 
-const entry = (path: string, specialUse?: string) => {
+const entry = (path: string, specialUse?: string, specialUseSource?: 'extension' | 'name') => {
   const parts = path.split('/');
-  return { path, name: parts.at(-1)!, parent: parts.slice(0, -1), delimiter: '/', specialUse, flags: new Set<string>() };
+  return { path, name: parts.at(-1)!, parent: parts.slice(0, -1), delimiter: '/', specialUse, specialUseSource, flags: new Set<string>() };
 };
 
 async function uses(...list: ReturnType<typeof entry>[]) {
@@ -31,6 +31,29 @@ test('已有系统文件夹时不改用同名的自建文件夹', async () => {
   assert.deepEqual(await uses(entry('已归档'), entry('Archived')), { 已归档: '\\Archive', Archived: undefined });
   // Gmail：归档仍然走「所有邮件」
   assert.deepEqual(await uses(entry('已归档'), entry('[Gmail]/所有邮件', '\\All')), { 已归档: undefined, '[Gmail]/所有邮件': '\\All' });
+});
+
+test('Gmail 自建的「存档」标签不算归档文件夹', async () => {
+  const all = entry('[Gmail]/所有邮件', '\\All', 'extension');
+  assert.deepEqual(await uses(all, entry('存档', '\\Archive', 'name')), { '[Gmail]/所有邮件': '\\All', 存档: undefined });
+  // 其他服务商的归档文件夹照常按名称识别，有「所有邮件」也一样
+  assert.deepEqual(await uses(entry('存档', '\\Archive', 'name')), { 存档: '\\Archive' });
+  assert.deepEqual(await uses(entry('All', '\\All', 'extension'), entry('Archive', '\\Archive', 'name')), { All: '\\All', Archive: '\\Archive' });
+});
+
+test('已经误标成归档的 Gmail 标签在下次同步时改正，归档改为移到「所有邮件」', async () => {
+  const { AccountWorker } = await import('../src/sync/account-worker.js');
+  const { folders } = env.schema;
+  const accountId = env.accounts.home.id;
+  const [old] = await env.db.insert(folders)
+    .values({ accountId, path: '存档', name: '存档', delimiter: '/', specialUse: '\\Archive', syncEnabled: true }).returning();
+  const client = { list: async () => [entry('INBOX', '\\Inbox'), entry('[Gmail]/所有邮件', '\\All', 'extension'), entry('存档', '\\Archive', 'name')] };
+  await new AccountWorker(accountId)['refreshFolders'](client as unknown as ImapFlow);
+  const rows = await env.db.query.folders.findMany({ where: eq(folders.accountId, accountId) });
+  const label = rows.find((f) => f.id === old!.id)!;
+  assert.equal(label.specialUse, null);
+  assert.equal(label.syncEnabled, true);
+  assert.equal(rows.find((f) => f.specialUse === '\\All')!.path, '[Gmail]/所有邮件');
 });
 
 test('嵌套在自建文件夹里的同名文件夹不算系统文件夹', async () => {
