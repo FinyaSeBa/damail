@@ -17,7 +17,7 @@ import { accountOrder } from './account-order.js';
 /** 访问范围：API Key 可以限定只能看某些账户，null 表示全部 */
 export type Scope = { accountIds: number[] | null };
 
-export type View = 'inbox' | 'important' | 'sent' | 'junk' | 'starred' | 'unread' | 'all' | 'waiting' | 'risky';
+export type View = 'inbox' | 'important' | 'sent' | 'junk' | 'starred' | 'unread' | 'all' | 'waiting' | 'risky' | 'archive';
 
 export type ListOptions = {
   scope: Scope;
@@ -45,6 +45,9 @@ function isInbox() {
   return sql`(${folders.specialUse} = '\\Inbox' OR upper(${folders.path}) = 'INBOX')`;
 }
 
+/** 已归档：各邮箱的归档文件夹，加上 Gmail「所有邮件」里已归档的邮件 */
+const isArchivedSql = () => sql`(${folders.specialUse} = '\\Archive' OR ${messages.archived})`;
+
 const onlyVerification = (categories: string[]) => categories.length > 0 && categories.every((c) => c === 'verification');
 
 async function buildFilters(opts: ListOptions): Promise<SQL[]> {
@@ -61,6 +64,7 @@ async function buildFilters(opts: ListOptions): Promise<SQL[]> {
   if (!hasFolderFilter) {
     if (view === 'inbox' || view === 'important') conds.push(isInbox());
     else if (view === 'sent') conds.push(sql`${folders.specialUse} = '\\Sent'`);
+    else if (view === 'archive') conds.push(isArchivedSql());
     else if (view === 'junk') conds.push(sql`${folders.specialUse} = '\\Junk'`);
     // 跨文件夹的视图和搜索不含垃圾箱、垃圾邮件，要看用 folder:trash / folder:junk；
     // 只看验证码分类时算上垃圾邮件，验证码常被误判进去
@@ -98,6 +102,7 @@ async function buildFilters(opts: ListOptions): Promise<SQL[]> {
   for (const v of q.folder) {
     const special = FOLDER_ALIASES[v.toLowerCase()];
     if (special === '\\Inbox') conds.push(isInbox());
+    else if (special === '\\Archive') conds.push(isArchivedSql());
     else if (special) conds.push(sql`${folders.specialUse} = ${special}`);
     else conds.push(sql`(${folders.path} ILIKE ${like(v)} OR ${folders.name} ILIKE ${like(v)})`);
   }
@@ -789,10 +794,12 @@ export async function listFolders(scope: Scope, accountId?: number) {
       delimiter: folders.delimiter,
       specialUse: folders.specialUse,
       syncEnabled: folders.syncEnabled,
+      syncArchived: folders.syncArchived,
       totalCount: folders.totalCount,
       unreadCount: folders.unreadCount,
       // 本地已同步的封数，和点进文件夹看到的一致；totalCount 是服务器上的总数
       localCount: sql<number>`(SELECT count(*) FROM messages m WHERE m.folder_id = "folders"."id")::int`,
+      archivedCount: sql<number>`(SELECT count(*) FROM messages m WHERE m.folder_id = "folders"."id" AND m.archived)::int`,
       lastSyncAt: folders.lastSyncAt,
     })
     .from(folders)
@@ -824,12 +831,13 @@ export async function getStats(scope: Scope) {
     : [];
   const [views] = ids.length
     ? (
-        await db.execute<{ unread: string; starred: string; sent: string; total: string; junk: string; risky: string; risky_unread: string }>(sql`
+        await db.execute<{ unread: string; starred: string; sent: string; total: string; junk: string; archive: string; risky: string; risky_unread: string }>(sql`
           SELECT count(*) FILTER (WHERE NOT junk AND NOT m.seen) AS unread,
                  count(*) FILTER (WHERE NOT junk AND m.flagged) AS starred,
                  count(*) FILTER (WHERE f.special_use = '\\Sent') AS sent,
                  count(*) FILTER (WHERE NOT junk) AS total,
                  count(*) FILTER (WHERE junk) AS junk,
+                 count(*) FILTER (WHERE f.special_use = '\\Archive' OR m.archived) AS archive,
                  count(*) FILTER (WHERE NOT junk AND ${risky}) AS risky,
                  count(*) FILTER (WHERE NOT junk AND NOT m.seen AND ${risky}) AS risky_unread
           FROM messages m JOIN folders f ON f.id = m.folder_id
@@ -884,6 +892,7 @@ export async function getStats(scope: Scope) {
     starredTotal: Number(views?.starred ?? 0),
     sentTotal: Number(views?.sent ?? 0),
     junkTotal: Number(views?.junk ?? 0),
+    archiveTotal: Number(views?.archive ?? 0),
     riskyTotal: Number(views?.risky ?? 0),
     riskyUnread: Number(views?.risky_unread ?? 0),
     allTotal: Number(views?.total ?? 0),

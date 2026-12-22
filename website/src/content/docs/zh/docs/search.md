@@ -11,7 +11,7 @@ description: 搜索框支持的条件
 | `to:` | `to:me@example.com` | 收件人 |
 | `subject:` | `subject:发票` | 主题 |
 | `account:` | `account:gmail` | 邮箱地址、名称或服务商 |
-| `folder:` | `folder:sent` | `inbox` `sent` `junk` `trash` 或文件夹名称 |
+| `folder:` | `folder:sent` | `inbox` `sent` `archive` `junk` `trash` 或文件夹名称 |
 | `is:` | `is:unread` | `unread` `read` `starred` `answered` |
 | `has:attachment` | | 带附件 |
 | `after:` / `before:` | `after:2026-10-01` `after:7d` | 日期范围，`before` 不含当天。也可以写相对日期：`today` `yesterday` `7d`（含今天在内的最近 7 天）`2w` `3m` `1y` |

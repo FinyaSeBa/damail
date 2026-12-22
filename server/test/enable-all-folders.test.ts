@@ -35,7 +35,10 @@ test('全部开启只影响该邮箱，并跳过汇总文件夹', async () => {
 
   const res = await enableAll(work.id);
   assert.equal(res.status, 200);
-  assert.deepEqual(await res.json(), { enabled: 3 });
+  // A、A/a、[Archive]，加上 Gmail 已归档的邮件
+  assert.deepEqual(await res.json(), { enabled: 4 });
+  const gmail = await env.db.query.folders.findFirst({ where: eq(folders.path, '[Gmail]/All Mail') });
+  assert.deepEqual([gmail!.syncEnabled, gmail!.syncArchived], [false, true]);
   assert.deepEqual(await off(), others);
   for (const p of ['B', '[Gmail]/All Mail', '[Gmail]/Starred', '[Gmail]/Important']) assert.ok(others.includes(p), p);
   assert.deepEqual(await (await enableAll(work.id)).json(), { enabled: 0 });

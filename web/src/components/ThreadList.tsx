@@ -21,7 +21,7 @@ import {
   UndoOutlined,
 } from '@ant-design/icons';
 import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
-import { App, Button, Checkbox, Dropdown, Empty, Flex, Listy, Segmented, Spin, Typography, theme, type ListyRef, type MenuProps } from 'antd';
+import { Alert, App, Button, Checkbox, Dropdown, Empty, Flex, Listy, Segmented, Spin, Typography, theme, type ListyRef, type MenuProps } from 'antd';
 import dayjs from 'dayjs';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
@@ -32,6 +32,7 @@ import { useIsCoarsePointer, useIsCompact, useIsMobile } from '../hooks/viewport
 import { formatSendAt } from '../lib/format';
 import { mailRowId, type MailRow } from '../lib/mailLayout';
 import { SUBMENU_PLACEMENTS } from '../lib/submenuPlacements';
+import { archiveSources, archiveSyncPatch } from '../lib/folderTree';
 import { olderMailOnly } from '../lib/syncRange';
 import { threadAccounts } from '../lib/threadAccounts';
 import { createThreadLongPress } from '../lib/threadLongPress';
@@ -51,8 +52,8 @@ type Props = {
   folderId: string | null;
   /** 当前是「已删除」文件夹，删除按钮改为彻底删除 */
   inTrash?: boolean;
-  /** 垃圾邮件文件夹或所有邮箱的垃圾邮件视图：归档换成「移回收件箱」 */
-  inJunk?: boolean;
+  /** 垃圾邮件或归档（文件夹，或所有邮箱的视图）：归档换成「移回收件箱」 */
+  toInbox?: boolean;
   q: string;
   selected: string | null;
   onSelect: (row: MailRow) => void;
@@ -93,7 +94,7 @@ function useElementHeight<T extends HTMLElement>() {
   return [ref, height] as const;
 }
 
-export function ThreadList({ layout, view, accountId, folderId, inTrash, inJunk, q, selected, onSelect, onRemoved, unreadOnly, onUnreadOnly }: Props) {
+export function ThreadList({ layout, view, accountId, folderId, inTrash, toInbox, q, selected, onSelect, onRemoved, unreadOnly, onUnreadOnly }: Props) {
   const { token } = theme.useToken();
   const single = layout === 'list';
   const wording = single ? t.threads.individual : t.threads;
@@ -150,6 +151,23 @@ export function ThreadList({ layout, view, accountId, folderId, inTrash, inJunk,
   const emptyFolder = folders.data?.find((f) =>
     folderId ? String(f.id) === folderId : String(f.accountId) === accountId && (f.specialUse === '\\Inbox' || f.path.toUpperCase() === 'INBOX'),
   );
+  // 已归档视图：有的邮箱没有同步归档邮件，提示并可以直接开启
+  const inArchive = view === 'archive' && !accountId && !folderId;
+  const archiveOff = inArchive ? archiveSources(accounts.data ?? [], folders.data ?? []).filter((s) => !s.synced) : [];
+  const [archiveEnabling, setArchiveEnabling] = useState(false);
+  const enableArchive = async () => {
+    setArchiveEnabling(true);
+    try {
+      await Promise.all(archiveOff.map((s) => api(`/api/admin/folders/${s.folder.id}`, { method: 'PATCH', body: archiveSyncPatch(s) })));
+      message.success(t.threads.archiveEnabled);
+    } catch (e) {
+      message.error((e as Error).message);
+    } finally {
+      await qc.invalidateQueries({ queryKey: ['folders'] });
+      setArchiveEnabling(false);
+    }
+  };
+
   const olderOnly = q ? 0 : olderMailOnly(emptyFolder, targetAccount);
 
   const filterable = canFilterUnread(view, accountId, folderId, q) && Boolean(onUnreadOnly);
@@ -633,7 +651,7 @@ export function ThreadList({ layout, view, accountId, folderId, inTrash, inJunk,
             <span className="thread-selected-count">{checked.size}</span>
           </Typography.Text>
           <Flex gap={isMobile ? 0 : 2} align="center" style={{ marginLeft: 'auto', flex: 'none' }}>
-            {inJunk ? batchButton('inbox', t.threads.moveToInbox, <InboxOutlined />) : batchButton('archive', t.threads.archive, <ContainerOutlined />)}
+            {toInbox ? batchButton('inbox', t.threads.moveToInbox, <InboxOutlined />) : batchButton('archive', t.threads.archive, <ContainerOutlined />)}
             {inTrash ? batchButton('delete', t.threads.deleteForever, <DeleteOutlined />, true) : batchButton('trash', t.threads.trash, <DeleteOutlined />)}
             {anyUnread ? batchButton('read', t.threads.markRead, <EyeOutlined />) : batchButton('unread', t.threads.markUnread, <EyeInvisibleOutlined />)}
             {anyUnstarred
@@ -695,7 +713,19 @@ export function ThreadList({ layout, view, accountId, folderId, inTrash, inJunk,
   return (
     <Flex vertical className="thread-panel" style={{ height: '100%', flex: 1, minHeight: 0 }}>
       {toolbar}
-      <ThreadContextMenu single={single} target={menu} inTrash={inTrash} inJunk={inJunk} onClose={() => setMenu(null)} onOpen={onSelect} runBatch={runBatch} />
+      {archiveOff.length > 0 && (
+        <Alert
+          banner
+          type="info"
+          title={t.threads.archiveOff(archiveOff.map((s) => s.account.name))}
+          action={
+            <Button size="small" loading={archiveEnabling} onClick={() => void enableArchive()}>
+              {t.threads.archiveEnable}
+            </Button>
+          }
+        />
+      )}
+      <ThreadContextMenu single={single} target={menu} inTrash={inTrash} toInbox={toInbox} onClose={() => setMenu(null)} onOpen={onSelect} runBatch={runBatch} />
       <div ref={boxRef} className={`thread-list${dragging ? ' dragging' : ''}`} style={{ flex: 1, minHeight: 0, overflow: 'hidden' }}>
         {query.isPending ? (
           <Flex align="center" justify="center" style={{ height: '100%' }}>
@@ -727,6 +757,8 @@ export function ThreadList({ layout, view, accountId, folderId, inTrash, inJunk,
                       {t.threads.olderOnly(olderOnly, targetAccount.syncSinceDays)}
                     </Typography.Paragraph>
                   </>
+                ) : inArchive && !archiveOff.length ? (
+                  t.threads.noArchived
                 ) : (
                   t.threads.empty
                 )

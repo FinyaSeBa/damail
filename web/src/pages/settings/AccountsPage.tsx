@@ -9,7 +9,7 @@ import { api, type Account, type AccountSummary, type Folder } from '../../api';
 import { useAccounts, useFolders } from '../../hooks/data';
 import { useIsMobile } from '../../hooks/viewport';
 import { folderTree, fromNow } from '../../lib/format';
-import { isAggregateFolder, isSystemFolder, type FolderNode } from '../../lib/folderTree';
+import { isAggregateFolder, isGmailAllMail, isSystemFolder, type FolderNode } from '../../lib/folderTree';
 import { AccountForm, minutes, useSyncDefaults } from './AccountForm';
 import { oauthProviderOf, startOAuth, useOAuthChannel } from './OAuth';
 import { FolderIcon } from '../../components/FolderIcon';
@@ -28,7 +28,7 @@ const STATUS_COLOR: Record<AccountSummary['status'], string> = {
 // 窄列的表头不折行
 const noWrap = () => ({ style: { whiteSpace: 'nowrap' as const } });
 
-type FolderRow = Omit<FolderNode<Folder>, 'children'> & { children?: FolderRow[]; heading?: boolean };
+type FolderRow = Omit<FolderNode<Folder>, 'children'> & { children?: FolderRow[]; heading?: boolean; archiveOf?: Folder };
 
 // 没有下级的不能带空的 children，否则 Table 会显示展开按钮
 const folderRows = (nodes: FolderNode<Folder>[]): FolderRow[] =>
@@ -40,8 +40,12 @@ const groupedFolderRows = (list: Folder[]): FolderRow[] => {
   const isSystem = (n: FolderNode<Folder>) => !!n.folder && isSystemFolder(n.folder);
   const group = (key: string, name: string, nodes: FolderNode<Folder>[]): FolderRow[] =>
     nodes.length ? [{ key: `heading:${key}`, name, folder: null, heading: true }, ...folderRows(nodes)] : [];
+  const system = group('system', t.accounts.systemFolders, tree.filter(isSystem));
+  // Gmail 没有归档文件夹，在「所有邮件」前面加一行，单独控制归档邮件的同步
+  const at = system.findIndex((r) => r.folder && isGmailAllMail(r.folder));
+  if (at >= 0) system.splice(at, 0, { key: 'gmail-archive', name: t.common.folders.archive, folder: null, archiveOf: system[at]!.folder! });
   return [
-    ...group('system', t.accounts.systemFolders, tree.filter(isSystem)),
+    ...system,
     ...group('custom', t.accounts.customFolders, tree.filter((n) => !isSystem(n))),
   ];
 };
@@ -57,9 +61,9 @@ function FoldersDrawer({ account, onClose }: { account: Account | null; onClose:
   const [enabling, setEnabling] = useState(false);
   const list = (folders.data ?? []).filter((f) => f.accountId === account?.id);
 
-  const toggle = async (f: Folder, syncEnabled: boolean) => {
+  const toggle = async (f: Folder, body: { syncEnabled?: boolean; syncArchived?: boolean }) => {
     try {
-      await api(`/api/admin/folders/${f.id}`, { method: 'PATCH', body: { syncEnabled } });
+      await api(`/api/admin/folders/${f.id}`, { method: 'PATCH', body });
       await qc.invalidateQueries({ queryKey: ['folders'] });
     } catch (e) {
       message.error((e as Error).message);
@@ -92,7 +96,7 @@ function FoldersDrawer({ account, onClose }: { account: Account | null; onClose:
           placement="bottomRight"
           onConfirm={enableAll}
         >
-          <Button size="small" loading={enabling} disabled={!list.some((f) => !f.syncEnabled && !isAggregateFolder(f))}>
+          <Button size="small" loading={enabling} disabled={!list.some((f) => !f.syncEnabled && (isGmailAllMail(f) ? !f.syncArchived : !isAggregateFolder(f)))}>
             {t.accounts.enableAll}
           </Button>
         </Popconfirm>
@@ -119,20 +123,26 @@ function FoldersDrawer({ account, onClose }: { account: Account | null; onClose:
               row.heading ? (
                 row.name
               ) : (
-                <span title={row.name}>
+                <span title={row.archiveOf ? t.accounts.gmailArchiveHint : row.name}>
                   <span className="folder-row-icon">
-                    <FolderIcon folder={row.folder} />
+                    <FolderIcon folder={row.archiveOf ? { path: '', specialUse: '\\Archive' } : row.folder} />
                   </span>
                   {row.name}
                 </span>
               ),
           },
-          { title: t.accounts.messageCount, onCell: headingSpan(0), render: (_, { folder: f }) => f?.totalCount, width: 80 },
+          { title: t.accounts.messageCount, onCell: headingSpan(0), render: (_, { folder: f, archiveOf }) => (archiveOf ? archiveOf.archivedCount : f?.totalCount), width: 80 },
           {
             title: t.accounts.sync,
             width: 70,
             onCell: headingSpan(0),
-            render: (_, { folder: f }) => f && <Switch size="small" checked={f.syncEnabled} onChange={(v) => toggle(f, v)} />,
+            render: (_, { folder: f, archiveOf }) =>
+              archiveOf ? (
+                // 同步整个「所有邮件」时已经包含归档邮件
+                <Switch size="small" checked={archiveOf.syncEnabled || archiveOf.syncArchived} disabled={archiveOf.syncEnabled} onChange={(v) => toggle(archiveOf, { syncArchived: v })} />
+              ) : (
+                f && <Switch size="small" checked={f.syncEnabled} onChange={(v) => toggle(f, { syncEnabled: v })} />
+              ),
           },
         ]}
       />

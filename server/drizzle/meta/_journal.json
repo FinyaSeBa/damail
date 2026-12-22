@@ -218,6 +218,13 @@
       "when": 1797051460098,
       "tag": "0030_mail_threads",
       "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1797969290612,
+      "tag": "0031_gmail_archive",
+      "breakpoints": true
     }
   ]
 }

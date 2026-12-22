@@ -24,6 +24,11 @@ export function isDefaultSynced(protocol: MailProtocol, path: string, specialUse
   return (protocol === 'imap' && path.toUpperCase() === 'INBOX') || DEFAULT_SYNCED.includes(specialUse ?? '');
 }
 
+/** Gmail 的「所有邮件」：Gmail 归档只是去掉收件箱标签，归档的邮件都在这里 */
+export function isGmailAllMail(folder: { path: string; specialUse?: string | null }) {
+  return folder.specialUse === '\\All' && /^\[(Gmail|Google Mail)\]\//.test(folder.path);
+}
+
 /** 同一账户两次异常通知的最短间隔：失败与恢复来回切换时不刷屏 */
 export const ERROR_ALERT_COOLDOWN_MS = 60 * 60_000;
 

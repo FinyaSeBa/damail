@@ -6,6 +6,7 @@ import {
   NotificationOutlined,
   BellOutlined,
   ContactsOutlined,
+  ContainerOutlined,
   ControlOutlined,
   GlobalOutlined,
   WarningOutlined,
@@ -66,7 +67,7 @@ import { useNewRelease } from '../hooks/updates';
 import { useViewport } from '../hooks/viewport';
 import { DRAFT_TABS, defaultDraftTab } from '../pages/OutboxPage';
 import { accountIconDomain, colorFor, folderLabel, folderTree } from '../lib/format';
-import { flattenFolderTree } from '../lib/folderTree';
+import { archiveSources, flattenFolderTree } from '../lib/folderTree';
 import { defaultSenderId } from '../lib/accountOrder';
 import { categoryOfQuery, categoryQuery, labelOfQuery, labelQuery } from '../lib/search';
 import { CATEGORY_META } from './Insight';
@@ -333,6 +334,7 @@ function Shell({ username, userId }: { username: string; userId: number }) {
     (f) => f.syncEnabled && f.path.toUpperCase() !== 'INBOX' && !['\\Inbox', '\\Sent', '\\Drafts', '\\Trash', '\\Junk'].includes(f.specialUse ?? ''),
   );
 
+  const hasArchive = archiveSources(accounts.data ?? [], folders.data ?? []).length > 0;
   const hasJunk = (folders.data ?? []).some((f) => f.syncEnabled && f.specialUse === '\\Junk');
 
   const selectedKey = useMemo(() => {
@@ -498,6 +500,8 @@ function Shell({ username, userId }: { username: string; userId: number }) {
         { key: 'view:unread', icon: <ReadOutlined />, label: row(t.layout.mail.unread, count(st?.unreadTotal ?? 0)) },
         { key: 'view:starred', icon: <StarOutlined />, label: row(t.layout.mail.starred, count(st?.starredTotal ?? 0)) },
         { key: 'view:sent', icon: <SendOutlined />, label: row(t.layout.mail.sent, count(st?.sentTotal ?? 0)) },
+        // 有的邮箱没有归档文件夹；都没有时不显示
+        ...(hasArchive ? [{ key: 'view:archive', icon: <ContainerOutlined />, label: row(t.layout.mail.archive, count(st?.archiveTotal ?? 0)) }] : []),
         ...(hasExtraFolders ? [{ key: 'view:all', icon: <MailOutlined />, label: row(t.layout.mail.all, count(st?.allTotal ?? 0)) }] : []),
         // 所有邮箱的垃圾邮件：「全部邮件」等视图不含垃圾邮件，误判进去的邮件在这里集中看
         ...(hasJunk ? [{ key: 'view:junk', icon: <WarningOutlined />, label: row(t.layout.mail.junk, count(st?.junkTotal ?? 0)) }] : []),
@@ -637,6 +641,7 @@ function Shell({ username, userId }: { username: string; userId: number }) {
     followUpsDue,
     hasExtraFolders,
     hasJunk,
+    hasArchive,
     labels.data,
     openKeys,
     selectedKey,
@@ -714,7 +719,7 @@ function Shell({ username, userId }: { username: string; userId: number }) {
     if (kind === 'view') {
       if (value === 'sent' || value === 'waiting' || value === 'junk') return null;
       const unread: Record<string, number | undefined> = { inbox: totalUnread, important: importantUnread, unread: st?.unreadTotal, risky: st?.riskyUnread };
-      const name = t.layout.mail[value as 'inbox' | 'important' | 'unread' | 'starred' | 'all' | 'risky'];
+      const name = t.layout.mail[value as 'inbox' | 'important' | 'unread' | 'starred' | 'archive' | 'all' | 'risky'];
       return { name, url, unreadFilter: value !== 'unread', markRead: { body: { view: value }, unread: unread[value] } };
     }
     if (kind === 'cat')
@@ -861,6 +866,7 @@ function Shell({ username, userId }: { username: string; userId: number }) {
         unread: t.layout.mail.unread,
         starred: t.layout.mail.starred,
         sent: t.layout.mail.sent,
+        archive: t.layout.mail.archive,
         junk: t.layout.mail.junk,
         risky: t.layout.mail.risky,
         all: t.layout.mail.all,

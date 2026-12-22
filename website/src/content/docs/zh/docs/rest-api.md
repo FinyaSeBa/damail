@@ -13,7 +13,7 @@ AI 预算用尽后，需要调用模型的语义搜索、翻译和重新分析�
 
 ## 邮件
 
-列表的 `view` 可选 `inbox`、`important`、`unread`、`starred`、`sent`、`junk`、`risky` 和 `all`。会话接口另支持 `waiting`（等回复）。
+列表的 `view` 可选 `inbox`、`important`、`unread`、`starred`、`sent`、`archive`、`junk`、`risky` 和 `all`。会话接口另支持 `waiting`（等回复）。
 
 | 方法 | 路径 | 说明 |
 |---|---|---|

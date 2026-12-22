@@ -26,6 +26,7 @@ export type Stats = {
   starredTotal: number;
   sentTotal: number;
   junkTotal: number;
+  archiveTotal: number;
   riskyTotal: number;
   riskyUnread: number;
   allTotal: number;

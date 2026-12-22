@@ -42,7 +42,7 @@ export function ThreadContextMenu({
   target,
   single,
   inTrash,
-  inJunk,
+  toInbox,
   onClose,
   onOpen,
   runBatch,
@@ -50,7 +50,7 @@ export function ThreadContextMenu({
   target: ThreadMenuTarget | null;
   single: boolean;
   inTrash?: boolean;
-  inJunk?: boolean;
+  toInbox?: boolean;
   onClose: () => void;
   onOpen: (row: MailRow) => void;
   runBatch: (action: ThreadBatchAction, rows: MailRow[]) => void;
@@ -137,7 +137,7 @@ export function ThreadContextMenu({
         ]
       : []),
     { type: 'divider' },
-    inJunk
+    toInbox
       ? { key: 'inbox', label: t.threads.moveToInbox, icon: <InboxOutlined /> }
       : { key: 'archive', label: t.threads.archive, icon: <ContainerOutlined /> },
     inTrash

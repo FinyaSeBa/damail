@@ -57,6 +57,7 @@ class AccountWriter {
   }
 
   async close() {
+    if (this.timer) clearTimeout(this.timer);
     const client = this.client;
     this.client = null;
     if (client) await client.logout().catch(() => client.close());

@@ -74,6 +74,11 @@ const zh = {
   empty: '这里还没有邮件',
   olderOnly: (n: number, days: number) => `服务器上有 ${n} 封更早的邮件，不在最近 ${days} 天的同步范围内，没有下载。`,
   adjustRange: '调整同步范围',
+  archiveOff: (names: string[]) =>
+    `${names.length > 2 ? `${names[0]} 等 ${names.length} 个邮箱` : `${names.join('、')} `}没有开启归档同步，这里的邮件可能不全`,
+  archiveEnable: '开启同步',
+  archiveEnabled: '已开启，正在下载归档邮件',
+  noArchived: '还没有已归档的邮件',
 };
 
 const en: typeof zh = {
@@ -154,6 +159,11 @@ const en: typeof zh = {
   olderOnly: (n: number, days: number) =>
     `The server has ${n} older ${n === 1 ? 'email' : 'emails'} outside the ${days}-day history range, so ${n === 1 ? 'it was' : 'they were'} not downloaded.`,
   adjustRange: 'Change range',
+  archiveOff: (names: string[]) =>
+    `Archive sync is off for ${names.length > 2 ? `${names[0]} and ${names.length - 1} more mailboxes` : names.join(', ')}, so some mail may be missing here`,
+  archiveEnable: 'Turn on sync',
+  archiveEnabled: 'Sync is on; downloading archived mail',
+  noArchived: 'No archived mail yet',
 };
 
 export default { zh, en };
