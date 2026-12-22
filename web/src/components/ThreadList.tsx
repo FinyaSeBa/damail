@@ -31,6 +31,7 @@ import { useAccounts, useFolders, useLabels } from '../hooks/data';
 import { useIsCoarsePointer, useIsCompact, useIsMobile } from '../hooks/viewport';
 import { formatSendAt } from '../lib/format';
 import { mailRowId, type MailRow } from '../lib/mailLayout';
+import { SUBMENU_PLACEMENTS } from '../lib/submenuPlacements';
 import { threadAccounts } from '../lib/threadAccounts';
 import { createThreadLongPress } from '../lib/threadLongPress';
 import { useCompose } from './Compose';
@@ -634,7 +635,12 @@ export function ThreadList({ layout, view, accountId, folderId, inTrash, inJunk,
               <Dropdown
                 trigger={['click']}
                 placement="bottomRight"
-                menu={{ items: batchMoreItems, onClick: ({ key }) => onBatchMoreClick(key), triggerSubMenuAction: 'click' }}
+                menu={{
+                  items: batchMoreItems,
+                  onClick: ({ key }) => onBatchMoreClick(key),
+                  triggerSubMenuAction: 'click',
+                  builtinPlacements: SUBMENU_PLACEMENTS,
+                }}
               >
                 <Button type="text" size="small" icon={<MoreOutlined />} aria-label={t.threads.moreActions} disabled={!!acting} />
               </Dropdown>
