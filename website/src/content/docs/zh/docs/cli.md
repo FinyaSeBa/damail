@@ -41,14 +41,14 @@ damail thread get "$thread_id"
 damail att pull -q 'after:7d has:attachment' --dedupe -o downloads
 ```
 
-单页搜索返回 `{items,nextCursor}`，用 `--cursor` 续读。加 `--all` 后每行输出一封邮件的 JSON，默认最多 1000 条。若还有结果，stderr 会给出续读游标。`--max 0` 取全部结果，`--max-chars 0` 保留全部文本。下面的命令把导出的邮件按每 45 封分片。
+单页搜索返回 `{items,nextCursor}`，用 `--cursor` 续读。加 `--all` 后每行输出一封邮件的 JSON，默认最多 1000 条。若还有结果，stderr 会给出续读游标。`--max 0` 取全部结果，`--max-chars 0` 保留全部文本。正文默认最多 20000 个字符，被截短的结果带 `textClipped:true`。下面的命令把导出的邮件按每 45 封分片。
 
 ```sh
 damail msg search --all --dedupe --include text --max 0 --max-chars 0 > mail.jsonl &&
   split -l 45 mail.jsonl mail-part-
 ```
 
-搜索返回本地已缓存的正文。对 `truncated:true` 的邮件，用 `msg get` 读取完整内容。附件下载会自动补齐这类邮件，跳过内联资源，每个文件输出一行路径、大小和跳过状态。再次下载时，同名且大小一致的文件会跳过。
+搜索返回本地已缓存的正文。对 `truncated:true` 的邮件，用 `msg get` 读取完整内容。附件下载会自动补齐这类邮件，跳过内联资源，每个文件输出一行路径、大小和跳过状态。某封邮件或某个附件失败时，错误写到 stderr，其余照常下载，退出码为 1。过长的文件名会截短并保留扩展名。再次下载时，同名且大小一致的文件会跳过。
 
 ## 提交草稿
 
@@ -57,6 +57,6 @@ damail draft create --account "$account_id" --to reader@example.com \
   --subject '会议记录' --body-file notes.txt --attach agenda.pdf --submit
 ```
 
-附件上传完成后，草稿进入「草稿与待发 → 待审批」。已有草稿可用 `draft attach` 补附件，再用 `draft submit` 送审。直接发送或退订需用户明确授权，并显式带 `--yes`。上传失败时，已创建的草稿仍可编辑。
+附件上传完成后，草稿进入「草稿与待发 → 待审批」。已有草稿可用 `draft attach` 补附件，再用 `draft submit` 送审。直接发送或退订需用户明确授权，并显式带 `--yes`。上传或送审失败时，已创建的草稿仍可编辑，错误里的 `draftId` 是它的 id。
 
 其他接口可通过 `damail api` 调用，如 `damail api /api/v1/labels`。错误以单行 JSON 写到 stderr。退出码 2 表示用法或请求内容有误，3 表示认证或权限问题，4 表示资源或能力不存在，5 对应 HTTP 409、429、503，其余失败返回 1。接口与筛选条件见 [REST API](/zh/docs/rest-api/) 和[搜索语法](/zh/docs/search/)。

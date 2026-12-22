@@ -3,7 +3,7 @@ import { once } from 'node:events';
 import { existsSync, openAsBlob, statSync } from 'node:fs';
 import { chmod, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { basename, dirname, join, posix, resolve } from 'node:path';
+import { basename, dirname, extname, join, posix, resolve } from 'node:path';
 import { stdin, stdout, stderr } from 'node:process';
 import { createInterface } from 'node:readline';
 import { text } from 'node:stream/consumers';
@@ -48,6 +48,7 @@ const help = `DaMail CLI
   --profile name     Select a saved profile
   --fields a,b,c     Select top-level fields from each result
   --max-chars n      Limit each text field (default 20000, 0 for full text)
+                     Shortened results carry textClipped: true
   -h, --help         Show these commands
 
 Single results use JSON. Search --all and att pull write one JSON object per line.
@@ -56,6 +57,11 @@ Search --all stops at --max (default 1000, 0 for all results).
 
 function error(message, status, hint) {
   return Object.assign(new Error(message), { status, hint });
+}
+
+// 已经完成的部分写进错误里，调用方可以接着做，不用整个重来。
+function partial(err, details, hint) {
+  return Object.assign(err, { details, hint });
 }
 
 function usage(message, hint) {
@@ -70,7 +76,7 @@ function fail(err) {
     : 'Check the request and the connection to DaMail.';
   const hint = err.hint ?? (parseError ? keyHint : requestHint);
   const message = err instanceof SyntaxError ? 'Invalid JSON.' : err.message;
-  stderr.write(JSON.stringify({ error: message, status, hint }) + '\n');
+  stderr.write(JSON.stringify({ error: message, status, hint, ...err.details }) + '\n');
   process.exitCode = exitCodes[status] ?? 1;
 }
 
@@ -110,10 +116,12 @@ function project(value, fields) {
 async function output(value, opts, line = false) {
   const result = Array.isArray(value) ? value.map((v) => project(v, opts.fields)) : project(value, opts.fields);
   const truncate = (k, v) => {
-    if (k !== 'text' || typeof v !== 'string') return v;
-    if (!opts.maxChars || v.length <= opts.maxChars) return v.toWellFormed();
+    if (v === null || typeof v !== 'object' || typeof v.text !== 'string') return v;
+    if (!opts.maxChars || v.text.length <= opts.maxChars) return v;
     // 按字符截断，只展开可能用到的前缀，避免拆开表情的代理对。
-    return Array.from(v.slice(0, opts.maxChars * 2)).slice(0, opts.maxChars).join('').toWellFormed();
+    const text = Array.from(v.text.slice(0, opts.maxChars * 2)).slice(0, opts.maxChars).join('');
+    // truncated 是服务端的预览标记，这里另用一个字段说明正文是被 --max-chars 截短的。
+    return text.length < v.text.length ? { ...v, text, textClipped: true } : v;
   };
   const json = JSON.stringify(result, truncate, !line && stdout.isTTY ? 2 : undefined);
   if (!stdout.write(json.toWellFormed() + '\n')) await once(stdout, 'drain');
@@ -168,6 +176,18 @@ async function readKey() {
   throw usage('No API key entered.');
 }
 
+// 代理的错误页可能很长，只留开头一段。
+function errorMessage(body, isJson) {
+  let message = body;
+  if (isJson) {
+    try {
+      message = JSON.parse(body)?.error;
+    } catch {}
+  }
+  const chars = Array.from(String(message ?? '').slice(0, 2000).replace(/\s+/g, ' ').trim());
+  return chars.length > 500 ? chars.slice(0, 500).join('') + '…' : chars.join('');
+}
+
 async function request(cfg, method, path, { json, form, raw } = {}) {
   const url = cfg.url.replace(/\/+$/, '') + '/' + path.replace(/^\/+/, '');
   const headers = { authorization: 'Bearer ' + cfg.key };
@@ -177,12 +197,15 @@ async function request(cfg, method, path, { json, form, raw } = {}) {
   // 旧部署可能把未知接口交给前端，返回状态为 200 的 HTML。
   if (!raw && path === base + '/me' && (res.status === 404 || (res.ok && !isJson))) return null;
   if (!res.ok) {
-    const message = isJson ? (await res.json()).error : await res.text();
-    throw error(message || res.statusText || 'Request failed', res.status);
+    throw error(errorMessage(await res.text(), isJson) || res.statusText || 'Request failed', res.status);
   }
   if (raw === 'bytes' || (raw && !isJson)) return Buffer.from(await res.arrayBuffer());
   if (!isJson) throw error('Expected a JSON response from DaMail.', 404, upgradeHint);
-  return res.json();
+  try {
+    return await res.json();
+  } catch {
+    throw error('DaMail returned an incomplete or invalid JSON response.');
+  }
 }
 
 async function identity(cfg) {
@@ -319,7 +342,12 @@ async function msgBatch(args) {
   const folderId = opts.v.folder;
   const batches = [];
   for (let i = 0; i < ids.length; i += 1000) {
-    batches.push(await request(cfg, 'POST', base + '/messages/batch', { json: { action, folderId, ids: ids.slice(i, i + 1000) } }));
+    try {
+      batches.push(await request(cfg, 'POST', base + '/messages/batch', { json: { action, folderId, ids: ids.slice(i, i + 1000) } }));
+    } catch (err) {
+      if (!i) throw err;
+      throw partial(err, { processed: i, batches }, 'The first ' + i + ' ids were processed. Check the error, then retry with the remaining ids.');
+    }
   }
   await output(batches.length === 1 ? batches[0] : { batches }, opts);
 }
@@ -338,7 +366,17 @@ async function* attachments(cfg, v, ids) {
   for await (const { items } of pages) {
     for (let message of items) {
       // 截断的预览可能连附件的开头都没存下，先取详情再看附件列表。
-      if (!message.attachments || message.truncated) message = await request(cfg, 'GET', base + '/messages/' + message.id + '?format=text');
+      if (!message.attachments || message.truncated) {
+        try {
+          message = await request(cfg, 'GET', base + '/messages/' + message.id + '?format=text');
+        } catch (err) {
+          // 某一封取不到时继续下载其余邮件；凭证失效或连不上服务器时没有必要再试。
+          if (!err.status || err.status === 401 || err.status === 403) throw err;
+          stderr.write(JSON.stringify({ messageId: message.id, error: err.message }) + '\n');
+          process.exitCode = 1;
+          continue;
+        }
+      }
       for (const att of message.attachments) {
         if (!att.inline) yield { messageId: message.id, att };
       }
@@ -349,7 +387,21 @@ async function* attachments(cfg, v, ids) {
 function safeFilename(name) {
   const safe = (name || '').toWellFormed().replace(/[<>:"/\\|?*\x00-\x1f\x7f-\x9f]|\.\./g, '_')
     .trim().replace(/[.\s]+$/, '') || 'attachment';
-  return /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9]) *(?:\.|$)/i.test(safe) ? '_' + safe : safe;
+  return fitFilename(/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9]) *(?:\.|$)/i.test(safe) ? '_' + safe : safe);
+}
+
+// 多数文件系统的文件名上限是 255 字节，给邮件 id 前缀和临时后缀留出余量，截短时保留扩展名。
+function fitFilename(name, max = 180) {
+  if (Buffer.byteLength(name) <= max) return name;
+  const ext = Buffer.byteLength(extname(name)) <= 20 ? extname(name) : '';
+  let room = max - Buffer.byteLength(ext);
+  let stem = '';
+  for (const ch of name.slice(0, name.length - ext.length)) {
+    room -= Buffer.byteLength(ch);
+    if (room < 0) break;
+    stem += ch;
+  }
+  return stem.replace(/[.\s]+$/, '') + ext;
 }
 
 async function download(cfg, dir, { messageId, att }, opts) {
@@ -421,8 +473,13 @@ async function draftCreate(args) {
     subject: v.subject, body, includeQuote: v['no-quote'] ? false : undefined, followUpDays: integer(v['follow-up-days'], '--follow-up-days'),
   };
   let draft = await request(cfg, 'POST', base + '/drafts', { json });
-  for (const file of v.attach ?? []) draft = await attach(cfg, draft.id, file);
-  if (v.submit) draft = await submit(cfg, draft.id, v.note);
+  const { id } = draft;
+  try {
+    for (const file of v.attach ?? []) draft = await attach(cfg, id, file);
+    if (v.submit) draft = await submit(cfg, id, v.note);
+  } catch (err) {
+    throw partial(err, { draftId: id }, 'Draft ' + id + ' was created. Continue with draft attach or draft submit instead of creating it again.');
+  }
   await output(draft, opts);
 }
 

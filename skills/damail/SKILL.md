@@ -40,7 +40,7 @@ function damail { node "$skill_dir/scripts/damail.mjs" @args } # PowerShell
 
 搜索条件和日期边界见[搜索语法](references/search.md)。标签、规则、统计、翻译、跟进及原始邮件的命令见[REST 端点速查](references/api.md)。
 
-单次搜索返回 `{items,nextCursor}`。`--fields id,subject` 取每项的顶层字段。`--max-chars` 控制每个 `text` 字段，默认 20000，传 0 读取全部本地文本。附件单独下载，每行记录路径和跳过状态，可重复运行同一命令。
+单次搜索返回 `{items,nextCursor}`。`--fields id,subject` 取每项的顶层字段。`--max-chars` 控制每个 `text` 字段，默认 20000，传 0 读取全部本地文本。结果带 `textClipped:true` 时正文被该选项截短，需要全文就加 `--max-chars 0` 重读。附件单独下载，每行记录路径和跳过状态。某封或某个附件失败时，stderr 逐条列出并以退出码 1 结束，其余照常下载，可重复运行同一命令。
 
 ## 分片导出
 
@@ -61,5 +61,6 @@ damail msg search --all --dedupe --include text --max 0 --max-chars 0 > mail.jso
 | 邮箱总数比预期多 | 同一封信可能在多个标签文件夹里各存一份 | `damail msg search --all --dedupe --fields id` |
 | 登录带版本提示，或去重、正文导出退出 4 | 旧服务端可能用网页响应未知接口，或忽略搜索参数 | `damail auth status`，升级到包含 `GET /api/v1/me` 的服务端版本后重试 |
 | 下载后的附件比邮件里看到的资源少 | 内联图片在正文中使用，下载命令会跳过它们 | `damail msg get <id> --fields attachments` |
-| 草稿创建后上传中断 | 已创建的草稿和已上传的附件会保留 | `damail api '/api/v1/drafts?status=draft'`，核对 id 后用 `draft attach` 补传，或按用户意图用 `api /api/v1/drafts/<id> -X DELETE` 清理 |
+| 草稿创建后上传或送审失败 | 已创建的草稿和已上传的附件会保留，错误里的 `draftId` 是它的 id | 不要重新创建。用 `damail api /api/v1/drafts/<draftId>` 核对附件，再用 `draft attach` 补传、`draft submit` 送审，或按用户意图用 `api /api/v1/drafts/<id> -X DELETE` 清理 |
+| 批量整理中途失败 | 每 1000 个 id 一批，错误里的 `processed` 是已处理的 id 数 | 排除错误后，从第 `processed + 1` 个 id 起重试 |
 | 返回 403 | 当前 Key 的权限或邮箱范围不涵盖该操作 | `damail auth status` 查看 `scopes` 和 `accountIds` |

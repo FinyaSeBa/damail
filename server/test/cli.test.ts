@@ -186,13 +186,14 @@ test('invalid ids and search filters mixed with explicit attachment ids fail bef
 test('message and thread detail honor HTML selection and text limits', async () => {
   const { id, threadId, textBody, subject } = env.messages.work;
   const args = ['msg', 'get', String(id)];
-  assert.deepEqual(await json([...args, '--max-chars', '4', '--fields', 'subject,text,html']), { subject, text: 'work' });
+  assert.deepEqual(await json([...args, '--max-chars', '4', '--fields', 'subject,text,html']), { subject, text: 'work', textClipped: true });
   const full = await json([...args, '--html', '--max-chars', '0']);
   assert.equal(full.text, textBody);
+  assert.ok(!('textClipped' in full));
   assert.equal(full.html, '<p>work</p>');
-  assert.deepEqual(await json(['msg', 'get', String(env.messages.home.id), '--max-chars', '1', '--fields', 'text']), { text: '📝' });
+  assert.deepEqual(await json(['msg', 'get', String(env.messages.home.id), '--max-chars', '1', '--fields', 'text']), { text: '📝', textClipped: true });
   const thread = await json(['thread', 'get', threadId, '--max-chars', '4']);
-  assert.ok(thread.messages.every((m: { text: string }) => m.text.length <= 4 && !('html' in m)));
+  assert.ok(thread.messages.every((m: { text: string; textClipped?: boolean }) => m.text.length <= 4 && m.textClipped && !('html' in m)));
   assert.equal((await json(['thread', 'get', threadId, '--html'])).messages[0].html, '<p>work</p>');
 });
 
@@ -244,10 +245,17 @@ test('attachment search requests detail even when a truncated preview has no att
     subject: 'partial message', threadId: 'partial', accountId: env.accounts.home.id, folderId: env.messages.home.folderId,
     uid: 2, date: new Date(), truncated: true, attachments: [],
   }).returning();
-  const res = await run(['att', 'pull', '-q', 'subject:partial', '-o', dir]);
+  const res = await run(['att', 'pull', String(preview.id), String(attachmentId), '-o', path.join(dir, 'partial-detail')]);
+  const search = await run(['att', 'pull', '-q', 'subject:partial', '-o', dir]);
   const detail = await fetch(env.base + '/api/v1/messages/' + preview.id, { headers: { authorization: 'Bearer ' + env.apiKey.value } });
   assert.equal(detail.status, 409);
-  assert.equal(failure(res, 5, 409).error, (await detail.json()).error);
+  const expected = { messageId: preview.id, error: (await detail.json()).error };
+  for (const r of [res, search]) {
+    assert.equal(r.code, 1);
+    assert.deepEqual(JSON.parse(r.stderr), expected);
+  }
+  // 取不到详情的那封不影响后面的邮件
+  assert.deepEqual(await readFile(JSON.parse(res.stdout.toString()).path), content);
 });
 
 test('a failed attachment produces one error and the remaining files still download', async () => {
@@ -305,9 +313,12 @@ test('an interrupted upload leaves an editable draft with the attachments alread
     '--subject', 'Partial upload', '--body', 'Review both files', '--attach', file, '--attach', path.join(dir, 'absent.txt'), '--submit']);
   assert.equal(res.code, 1);
   assert.equal(res.stdout.length, 0);
-  assert.ok(JSON.parse(res.stderr).error);
+  const err = JSON.parse(res.stderr);
+  assert.ok(err.error);
   const drafts = await json(['api', '/api/v1/drafts?status=draft']);
-  assert.equal(drafts.find((d: { subject: string }) => d.subject === 'Partial upload').attachmentCount, 1);
+  const draft = drafts.find((d: { subject: string }) => d.subject === 'Partial upload');
+  assert.equal(draft.attachmentCount, 1);
+  assert.equal(err.draftId, draft.id);
 });
 
 test('api passes through JSON and raw mail and confirms send and unsubscribe paths', async () => {
@@ -345,6 +356,47 @@ test('usage and HTTP errors are single-line JSON with the corresponding exit sta
   failure(await run(['api', '/api/v1/rules']), 3, 403);
   failure(await run(['api', '/api/v1/nope']), 4, 404);
   failure(await run(['msg', 'batch', 'move', String(env.messages.work.id)]), 2, 400);
+});
+
+test('gateway errors stay short and keep their status, and broken batches report their progress', async (t) => {
+  let batches = 0;
+  const gateway = createServer((req, res) => {
+    req.resume();
+    const send = (status: number, type: string, body: string) => void res.writeHead(status, { 'content-type': type }).end(body);
+    if (req.url!.endsWith('/html')) return send(502, 'text/html', '<html>' + 'x'.repeat(100_000));
+    if (req.url!.endsWith('/broken')) return send(502, 'application/json', '<html>bad gateway</html>');
+    if (req.url!.endsWith('/cut')) return send(200, 'application/json', '{"items":[');
+    if (++batches === 2) return send(502, 'application/json', '{"error":"mail server offline"}');
+    send(200, 'application/json', '{"updated":1000}');
+  });
+  await new Promise<void>((r) => gateway.listen(0, 'localhost', r));
+  t.after(() => new Promise<void>((r) => gateway.close(() => r())));
+  const vars = { DAMAIL_URL: 'http://localhost:' + (gateway.address() as AddressInfo).port };
+  assert.ok(failure(await run(['api', '/html'], { vars }), 1, 502).error.length <= 501);
+  failure(await run(['api', '/broken'], { vars }), 1, 502);
+  const invalid = JSON.parse((await run(['api', '/cut'], { vars })).stderr);
+  assert.match(invalid.error, /JSON response/);
+  assert.equal(invalid.status, null);
+  const input = Array.from({ length: 2500 }, (_, i) => i + 1).join('\n');
+  const err = failure(await run(['msg', 'batch', 'read', '-'], { vars, input }), 1, 502);
+  assert.equal(err.processed, 1000);
+  assert.deepEqual(err.batches, [{ updated: 1000 }]);
+  assert.equal(batches, 2);
+});
+
+test('long attachment names are shortened to fit the file system and keep their extension', async (t) => {
+  const { messages } = env.schema;
+  const where = eq(messages.id, attachmentId);
+  const { attachments } = (await env.db.query.messages.findFirst({ where }))!;
+  t.after(async () => { await env.db.update(messages).set({ attachments }).where(where); });
+  for (const [filename, ext] of [['会议记录'.repeat(80) + '.pdf', '.pdf'], ['📝'.repeat(200), ''], ['a.' + 'b'.repeat(400), '']]) {
+    await env.db.update(messages).set({ attachments: attachments.map((a) => a.inline ? a : { ...a, filename }) }).where(where);
+    const result = await json(['att', 'pull', String(attachmentId), '-o', path.join(dir, 'long')]);
+    assert.ok(Buffer.byteLength(path.basename(result.path)) <= 220);
+    assert.ok(result.filename.endsWith(ext) && result.filename.isWellFormed());
+    assert.ok(filename.startsWith(result.filename.slice(0, result.filename.length - ext.length)));
+    assert.deepEqual(await readFile(result.path), content);
+  }
 });
 
 test('installation guides use the repository distribution', async () => {

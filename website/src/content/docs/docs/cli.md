@@ -41,14 +41,14 @@ damail thread get "$thread_id"
 damail att pull -q 'after:7d has:attachment' --dedupe -o downloads
 ```
 
-A single search returns `{items,nextCursor}`. Use `--cursor` to continue. With `--all`, each message is one line of JSON. The default maximum is 1000 results. If more are available, stderr gives the cursor to resume from. Use `--max 0` for all results and `--max-chars 0` for full text. The following example splits the export into files of 45 messages each.
+A single search returns `{items,nextCursor}`. Use `--cursor` to continue. With `--all`, each message is one line of JSON. The default maximum is 1000 results. If more are available, stderr gives the cursor to resume from. Use `--max 0` for all results and `--max-chars 0` for full text. Text is limited to 20000 characters by default, and a shortened result carries `textClipped:true`. The following example splits the export into files of 45 messages each.
 
 ```sh
 damail msg search --all --dedupe --include text --max 0 --max-chars 0 > mail.jsonl &&
   split -l 45 mail.jsonl mail-part-
 ```
 
-Search reads the locally cached preview. For a row with `truncated:true`, use `msg get` to retrieve the complete message. Attachment downloads do this automatically, skip inline resources, and report one line per file with its path, size and skip status. Running the command again skips files of the expected size.
+Search reads the locally cached preview. For a row with `truncated:true`, use `msg get` to retrieve the complete message. Attachment downloads do this automatically, skip inline resources, and report one line per file with its path, size and skip status. If a message or file fails, the error goes to stderr, the remaining files still download and the exit code is 1. Long filenames are shortened, keeping the extension. Running the command again skips files of the expected size.
 
 ## Submit a draft
 
@@ -57,6 +57,6 @@ damail draft create --account "$account_id" --to reader@example.com \
   --subject 'Meeting notes' --body-file notes.txt --attach agenda.pdf --submit
 ```
 
-The draft appears in **Drafts → Awaiting approval** after the attachments have uploaded. For an existing draft, use `draft attach` and `draft submit`. Direct sending and unsubscribe requests require the user’s explicit instruction and `--yes`. If an upload fails, the draft remains editable.
+The draft appears in **Drafts → Awaiting approval** after the attachments have uploaded. For an existing draft, use `draft attach` and `draft submit`. Direct sending and unsubscribe requests require the user’s explicit instruction and `--yes`. If an upload or submission fails, the draft remains editable and the error includes its `draftId`.
 
 Use `damail api /api/v1/labels` for other endpoints. JSON errors go to stderr. Exit codes are 2 for usage or invalid payloads, 3 for authentication or permission errors, 4 for missing resources or capabilities, 5 for HTTP 409/429/503, and 1 for other failures. Details are in the [REST API](/docs/rest-api/) and [search syntax](/docs/search/) references.
