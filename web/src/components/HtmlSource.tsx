@@ -1,8 +1,9 @@
 import { EditOutlined, EyeOutlined } from '@ant-design/icons';
-import { Button, Segmented, Tooltip } from 'antd';
+import { Button, Segmented } from 'antd';
 import { useDeferredValue, useState, type KeyboardEvent } from 'react';
 import { t } from '../i18n';
 import scrollbarStyles from '../scrollbars.css?inline';
+import { Tooltip } from './Tooltip';
 
 /** 在隔离的 iframe 里显示 HTML：不执行脚本、不能访问 DaMail 页面 */
 export function HtmlPreview({ html, className }: { html: string; className?: string }) {

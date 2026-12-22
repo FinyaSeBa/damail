@@ -19,7 +19,7 @@ import {
 import { Actions, Sources, Think } from '@ant-design/x';
 import XMarkdown from '@ant-design/x-markdown';
 import { useQueries } from '@tanstack/react-query';
-import { Alert, Button, Flex, Tooltip, Typography } from 'antd';
+import { Alert, Button, Flex, Typography } from 'antd';
 import dayjs from 'dayjs';
 import { useEffect, useState, type ReactNode } from 'react';
 import { api, type MessageDetail } from '../api';
@@ -27,6 +27,7 @@ import { useIsCoarsePointer } from '../hooks/viewport';
 import { greeting } from '../lib/format';
 import { intlLocale, t } from '../i18n';
 import type { Step, Usage } from './assistant/types';
+import { Tooltip } from './Tooltip';
 
 // / 快捷指令；前四个也是欢迎页的卡片
 const SUGGESTION_ICONS = {

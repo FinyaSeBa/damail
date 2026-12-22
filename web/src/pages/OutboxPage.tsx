@@ -1,6 +1,6 @@
 import { ClockCircleOutlined, CloseOutlined, DeleteOutlined, EditOutlined, EyeOutlined, RollbackOutlined } from '@ant-design/icons';
 import { useQueryClient } from '@tanstack/react-query';
-import { App, Button, Flex, Popconfirm, Skeleton, Table, Tag, Tooltip, Typography } from 'antd';
+import { App, Button, Flex, Popconfirm, Skeleton, Table, Tag, Typography } from 'antd';
 import { useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { api, type DraftSummary } from '../api';
@@ -11,6 +11,7 @@ import { useIsMobile } from '../hooks/viewport';
 import { formatAddress, formatSendAt, fromNow, fullDate } from '../lib/format';
 import { TableFill } from '../components/TableFill';
 import { t } from '../i18n';
+import { Tooltip } from '../components/Tooltip';
 
 /** 草稿的几个分类，显示在左侧面板里；名字和页头说明见 t.outbox.tabs / tabDesc */
 export const DRAFT_TABS = [

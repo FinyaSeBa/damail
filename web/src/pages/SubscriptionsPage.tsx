@@ -1,5 +1,5 @@
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
-import { Flex, Progress, Segmented, Skeleton, Table, Tag, Tooltip, Typography } from 'antd';
+import { Flex, Progress, Segmented, Skeleton, Table, Tag, Typography } from 'antd';
 import { useState } from 'react';
 import { useNavigate } from 'react-router';
 import { api, type SubscriptionFilter, type SubscriptionPage, type SubscriptionRow } from '../api';
@@ -12,6 +12,7 @@ import { useAccounts } from '../hooks/data';
 import { useIsMobile, useIsTablet } from '../hooks/viewport';
 import { fromNow, fullDate } from '../lib/format';
 import { getLocale, t } from '../i18n';
+import { Tooltip } from '../components/Tooltip';
 
 type Filter = SubscriptionFilter;
 type SortField = 'count' | 'openRate' | 'lastDate';

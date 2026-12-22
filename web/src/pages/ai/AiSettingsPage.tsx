@@ -33,7 +33,6 @@ import {
   Switch,
   Table,
   Tag,
-  Tooltip,
   Typography,
 } from 'antd';
 import { useEffect, useState } from 'react';
@@ -45,6 +44,7 @@ import { channelModels, reconcileModels, updatePickedModels, type ModelFields } 
 import { fromNow } from '../../lib/format';
 import { horizontalForm, tip } from '../../lib/form';
 import { t } from '../../i18n';
+import { Tooltip } from '../../components/Tooltip';
 
 type Which = 'default' | 'assistant' | 'translate';
 

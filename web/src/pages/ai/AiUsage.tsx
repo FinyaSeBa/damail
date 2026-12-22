@@ -1,6 +1,6 @@
 import { ReloadOutlined } from '@ant-design/icons';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Alert, App, Button, Card, Flex, Segmented, Select, Skeleton, Table, Tag, Tooltip, Typography } from 'antd';
+import { Alert, App, Button, Card, Flex, Segmented, Select, Skeleton, Table, Tag, Typography } from 'antd';
 import dayjs from 'dayjs';
 import { useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
@@ -10,6 +10,7 @@ import { TableFill } from '../../components/TableFill';
 import { DEFAULT_PAGE_SIZE, Paging } from '../../components/Paging';
 import { AiBudgetPanel } from './AiBudgetPanel';
 import { intlLocale, t } from '../../i18n';
+import { Tooltip } from '../../components/Tooltip';
 
 /** 用途的名字，按当前界面语言取 */
 export const purposeLabel = (p: string) => t.aiUsage.purpose[p] ?? p;

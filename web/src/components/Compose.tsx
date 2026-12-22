@@ -36,7 +36,6 @@ import {
   Space,
   Spin,
   Tag,
-  Tooltip,
   Typography,
   Upload,
 } from 'antd';
@@ -45,6 +44,7 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState, ty
 import { api, uploadDraftAttachment, type Account, type AccountSummary, type Address, type ComposeMode, type Draft } from '../api';
 import { t } from '../i18n';
 import { useAccounts } from '../hooks/data';
+import { useKeyboardViewport } from '../hooks/keyboardViewport';
 import { useIsMobile } from '../hooks/viewport';
 import { FileIcon } from '../lib/fileIcon';
 import { colorFor, formatAddress, formatSendAt, formatSize, fullDate } from '../lib/format';
@@ -57,6 +57,7 @@ import { SignatureModal } from './SignatureModal';
 import { htmlToText, prettyHtml } from '../lib/htmlText';
 import { isImageFile } from '../lib/inlineImage';
 import { RichEditor, textToHtml } from './RichEditor';
+import { Tooltip } from './Tooltip';
 
 type OpenOptions = { draftId: number } | { mode: ComposeMode; sourceMessageId?: number; accountId?: number };
 
@@ -307,6 +308,7 @@ function ComposeDrawer({
   const narrow = useIsMobile();
   const [form] = Form.useForm<Values>();
   const [open, setOpen] = useState(true);
+  useKeyboardViewport(narrow && open, '.compose-modal .cv-scroll');
   const [busy, setBusy] = useState<'send' | 'reject' | 'delete' | null>(null);
   const [uploading, setUploading] = useState(0);
   const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');

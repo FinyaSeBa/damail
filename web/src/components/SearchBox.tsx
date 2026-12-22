@@ -1,6 +1,6 @@
 import { BulbOutlined, ClockCircleOutlined, CloseOutlined, QuestionCircleOutlined, SearchOutlined } from '@ant-design/icons';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
-import { Button, Flex, Input, Popover, Tag, Tooltip, Typography, type InputRef } from 'antd';
+import { Button, Flex, Input, Popover, Tag, Typography, type InputRef } from 'antd';
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { api, type Address } from '../api';
 import { useAccounts, useFolders, useLabels } from '../hooks/data';
@@ -34,6 +34,7 @@ import {
 import { CATEGORY_META, PRIORITY_META } from './Insight';
 import { labelName } from './Labels';
 import { SenderAvatar } from './SenderAvatar';
+import { Tooltip } from './Tooltip';
 
 /** 快捷筛选：点一下加上或去掉这个条件并立即搜索 */
 const QUICK = ['is:unread', 'is:starred', 'has:attachment', 'is:needs-reply', 'after:today', 'after:7d', 'after:30d'];

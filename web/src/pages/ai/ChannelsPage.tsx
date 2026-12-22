@@ -11,7 +11,7 @@ import {
   WechatWorkOutlined,
 } from '@ant-design/icons';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { App, Button, Checkbox, Drawer, Flex, Form, Input, Modal, Popconfirm, Switch, Table, Tag, Tooltip, Typography } from 'antd';
+import { App, Button, Checkbox, Drawer, Flex, Form, Input, Modal, Popconfirm, Switch, Table, Tag, Typography } from 'antd';
 import { useState, type ReactNode } from 'react';
 import { api, type Channel, type ChannelDelivery } from '../../api';
 import { fromNow } from '../../lib/format';
@@ -19,6 +19,7 @@ import { horizontalForm } from '../../lib/form';
 import { TableFill } from '../../components/TableFill';
 import { useIsMobile } from '../../hooks/viewport';
 import { t, type Messages } from '../../i18n';
+import { Tooltip } from '../../components/Tooltip';
 
 export type ChannelList = { items: Channel[]; events: Record<string, string>; types: Channel['type'][] };
 

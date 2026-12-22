@@ -1,7 +1,7 @@
 import { ApiOutlined, KeyOutlined, QuestionOutlined, ReloadOutlined, SettingOutlined, ThunderboltOutlined, UserOutlined } from '@ant-design/icons';
 import { CodeHighlighter } from '@ant-design/x';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Alert, App, Avatar, Badge, Button, DatePicker, Descriptions, Flex, Input, Select, Table, Tag, theme, Tooltip, Typography } from 'antd';
+import { Alert, App, Avatar, Badge, Button, DatePicker, Descriptions, Flex, Input, Select, Table, Tag, theme, Typography } from 'antd';
 import dayjs, { type Dayjs } from 'dayjs';
 import { Fragment, useState, type ReactNode } from 'react';
 import { api } from '../../api';
@@ -11,6 +11,7 @@ import { DEFAULT_PAGE_SIZE, Paging } from '../../components/Paging';
 import { useIsMobile } from '../../hooks/viewport';
 import { useIpGeo } from '../../lib/ipGeo';
 import { t } from '../../i18n';
+import { Tooltip } from '../../components/Tooltip';
 
 type AuditSource = 'web' | 'api' | 'mcp' | 'oauth' | 'system';
 

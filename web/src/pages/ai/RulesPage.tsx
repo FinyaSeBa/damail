@@ -1,6 +1,6 @@
 import { ArrowDownOutlined, ArrowUpOutlined, DeleteOutlined, EditOutlined, ExperimentOutlined, MinusCircleOutlined, PlusOutlined } from '@ant-design/icons';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Alert, App, Button, Card, Checkbox, Drawer, Empty, Flex, Form, Input, Popconfirm, Radio, Select, Switch, Table, Tag, Tooltip, Typography } from 'antd';
+import { Alert, App, Button, Card, Checkbox, Drawer, Empty, Flex, Form, Input, Popconfirm, Radio, Select, Switch, Table, Tag, Typography } from 'antd';
 import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { api, type Rule, type RuleAction, type RuleCondition, type RuleTestResult } from '../../api';
@@ -13,6 +13,7 @@ import { horizontalForm } from '../../lib/form';
 import { AccountScope, accountScopeRule } from '../../components/AccountScope';
 import { TableFill } from '../../components/TableFill';
 import { t } from '../../i18n';
+import { Tooltip } from '../../components/Tooltip';
 
 // 名称按当前界面语言从 t.rules 取
 const FIELDS: { value: string; kind: 'text' | 'category' | 'priority' | 'bool' | 'label'; ai?: boolean }[] = [

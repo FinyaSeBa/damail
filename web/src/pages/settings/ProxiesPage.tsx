@@ -1,6 +1,6 @@
 import { ApiOutlined, DeleteOutlined, EditOutlined, PlusOutlined } from '@ant-design/icons';
 import { useQueryClient } from '@tanstack/react-query';
-import { Alert, App, Button, Empty, Flex, Form, Input, InputNumber, Modal, Popconfirm, Select, Spin, Table, Tag, Tooltip, Typography } from 'antd';
+import { Alert, App, Button, Empty, Flex, Form, Input, InputNumber, Modal, Popconfirm, Select, Spin, Table, Tag, Typography } from 'antd';
 import { useState } from 'react';
 import { api, type ProxyItem, type ProxyProtocol, type ProxyTestResult } from '../../api';
 import { TableFill } from '../../components/TableFill';
@@ -8,6 +8,7 @@ import { useProxies } from '../../hooks/data';
 import { useIsMobile } from '../../hooks/viewport';
 import { horizontalForm, tip } from '../../lib/form';
 import { t } from '../../i18n';
+import { Tooltip } from '../../components/Tooltip';
 
 const PROTOCOLS: { value: ProxyProtocol; label: string; port: number }[] = [
   { value: 'socks5', label: 'SOCKS5', port: 1080 },

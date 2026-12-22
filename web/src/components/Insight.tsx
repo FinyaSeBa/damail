@@ -1,10 +1,11 @@
 import { BulbOutlined, CheckOutlined, ReloadOutlined, UndoOutlined } from '@ant-design/icons';
-import { App, Button, Flex, Tag, Tooltip, Typography, theme } from 'antd';
+import { App, Button, Flex, Tag, Typography, theme } from 'antd';
 import { useEffect, useState, type MouseEvent } from 'react';
 import { useNavigate } from 'react-router';
 import { categoryQuery, NEEDS_REPLY_Q } from '../lib/search';
 import { api, type Category, type Insight, type InsightBrief } from '../api';
 import { intlLocale, pickText, t } from '../i18n';
+import { Tooltip } from './Tooltip';
 
 const CATEGORY_COLORS = {
   important: 'red',

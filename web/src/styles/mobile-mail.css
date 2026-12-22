@@ -506,3 +506,12 @@
 :root[data-motion='off'] .message-head-more.ant-btn {
   transition: none !important;
 }
+
+/* 触屏长按用来选中会话：不让系统同时选中文字、弹出「拷贝 / 查询」菜单 */
+@media (hover: none) and (pointer: coarse) {
+  .thread-list .thread-item {
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+}

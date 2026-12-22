@@ -1,11 +1,12 @@
 import { PlusOutlined, SearchOutlined } from '@ant-design/icons';
-import { App, Button, Empty, Flex, Form, Input, Modal, Popconfirm, Segmented, Select, Space, Switch, Table, Tag, Tooltip, Typography } from 'antd';
+import { App, Button, Empty, Flex, Form, Input, Modal, Popconfirm, Segmented, Select, Space, Switch, Table, Tag, Typography } from 'antd';
 import { useEffect, useState } from 'react';
 import type { CustomBrand, SecuritySettingsResponse } from '../../../api';
 import { SettingsPage } from '../../../components/SettingsPage';
 import { TableFill } from '../../../components/TableFill';
 import { t } from '../../../i18n';
 import { SecurityLoader, useSecuritySettings } from './shared';
+import { Tooltip } from '../../../components/Tooltip';
 
 // 和服务端 phishing-rules.ts 的规范化与校验一致（域名至少两段）
 const HOST_RE = /^[a-z0-9-]+(\.[a-z0-9-]+)+$/;

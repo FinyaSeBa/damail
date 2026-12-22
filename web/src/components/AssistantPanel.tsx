@@ -14,7 +14,7 @@ import {
 import { Bubble, Conversations, Sender, Suggestion, type BubbleItemType, type ConversationsProps } from '@ant-design/x';
 import XMarkdown from '@ant-design/x-markdown';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { App, Button, Flex, Input, Popover, Select, Spin, Tooltip, Typography } from 'antd';
+import { App, Button, Flex, Input, Popover, Select, Spin, Typography } from 'antd';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router';
 import { api, type AiEffort, type AiProvider, type Thread } from '../api';
@@ -38,6 +38,7 @@ import { MARKDOWN_COMPONENTS, withCitations } from './assistant/markdown';
 import type { ConversationSummary, MsgContext } from './assistant/types';
 import { LIST_KEY, readLocal, setConversationTitle, useAssistantChat, writeLocal } from './assistant/useAssistantChat';
 import { EmptyBlock } from './EmptyBlock';
+import { Tooltip } from './Tooltip';
 
 const MODEL_KEY = 'damail.assistant.model';
 const EFFORT_KEY = 'damail.assistant.effort';

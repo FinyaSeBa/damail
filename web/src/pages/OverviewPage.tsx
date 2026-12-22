@@ -1,6 +1,6 @@
 import { CheckOutlined, EditOutlined, RightOutlined } from '@ant-design/icons';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Alert, App, Button, Card, Flex, Skeleton, Tooltip, Typography, theme } from 'antd';
+import { Alert, App, Button, Card, Flex, Skeleton, Typography, theme } from 'antd';
 import dayjs from 'dayjs';
 import { useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router';
@@ -14,6 +14,7 @@ import { NEEDS_REPLY_Q } from '../lib/search';
 import { Summary } from './ReportsPage';
 import { EmptyBlock } from '../components/EmptyBlock';
 import { intlLocale, t } from '../i18n';
+import { Tooltip } from '../components/Tooltip';
 
 // 列表在卡片里滚动，只取最近一批，完整的点「全部」去邮件页
 const LIST_LIMIT = 30;

@@ -21,7 +21,7 @@ import {
   UndoOutlined,
 } from '@ant-design/icons';
 import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
-import { App, Button, Checkbox, Dropdown, Empty, Flex, Listy, Segmented, Spin, Tooltip, Typography, theme, type ListyRef, type MenuProps } from 'antd';
+import { App, Button, Checkbox, Dropdown, Empty, Flex, Listy, Segmented, Spin, Typography, theme, type ListyRef, type MenuProps } from 'antd';
 import dayjs from 'dayjs';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
@@ -39,6 +39,7 @@ import { labelName } from './Labels';
 import { SenderAvatar } from './SenderAvatar';
 import { ThreadContextMenu, type ThreadMenuTarget } from './ThreadContextMenu';
 import { ThreadRowContent } from './ThreadRowContent';
+import { Tooltip } from './Tooltip';
 
 const FOLLOW_UP_PRESETS = ['1', '3', '7'] as const;
 

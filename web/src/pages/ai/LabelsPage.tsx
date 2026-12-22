@@ -1,6 +1,6 @@
 import { BulbOutlined, DeleteOutlined, EditOutlined, HistoryOutlined, LoadingOutlined, LockOutlined, PlusOutlined } from '@ant-design/icons';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Alert, App, Button, Card, Empty, Flex, Form, Input, Modal, Popconfirm, Space, Switch, Table, Tabs, Tag, Tooltip, Typography } from 'antd';
+import { Alert, App, Button, Card, Empty, Flex, Form, Input, Modal, Popconfirm, Space, Switch, Table, Tabs, Tag, Typography } from 'antd';
 import { TableFill } from '../../components/TableFill';
 import { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
@@ -11,6 +11,7 @@ import { useIsMobile } from '../../hooks/viewport';
 import { intlLocale, LOCALES, pickText, t, useLocale, type I18n, type Locale } from '../../i18n';
 import { fromNow } from '../../lib/format';
 import { categoryQuery } from '../../lib/search';
+import { Tooltip } from '../../components/Tooltip';
 
 type AdminList = { items: LabelAdmin[]; limit: number; colors: string[] };
 type SuggestList = { run: LabelSuggestRun | null; days: number; suggestions: LabelSuggestion[] };

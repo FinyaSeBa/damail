@@ -59,7 +59,7 @@ import {
   HistoryOutlined,
 } from '@ant-design/icons';
 import { useQueryClient } from '@tanstack/react-query';
-import { App as AntApp, Avatar, Badge, Button, ConfigProvider, Drawer, Dropdown, Flex, Layout, Menu, Tooltip, theme, type MenuProps } from 'antd';
+import { App as AntApp, Avatar, Badge, Button, ConfigProvider, Drawer, Dropdown, Flex, Layout, Menu, theme, type MenuProps } from 'antd';
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { Link, Outlet, useLocation, useNavigate, useSearchParams } from 'react-router';
 import { api, type AccountSummary, type CurrentUser, type Folder } from '../api';
@@ -82,6 +82,7 @@ import { SenderAvatar } from './SenderAvatar';
 import { CHANGELOG_PATH, useUpdateNotice } from './UpdateNotice';
 import { APP_VERSION } from '../lib/about';
 import { RADIUS, useComponentSize, useRadius, type SizeKey } from '../lib/theme';
+import { Tooltip } from './Tooltip';
 
 const OPEN_KEYS = 'damail.sider.open';
 const WIDTH_KEY = 'damail.sider.width';
@@ -397,11 +398,11 @@ function Shell({ username, userId }: { username: string; userId: number }) {
     // 有未读显示未读（深色加粗）；没有未读或者未读没意义（已发送、草稿、垃圾邮件、已删除）的显示总封数，浅灰
     const folderCount = (unread: number, total: number, unreadless = false) =>
       !unreadless && unread > 0 ? (
-        <Tooltip title={t.layout.unreadCount(unread)} placement="right">
+        <Tooltip inControl title={t.layout.unreadCount(unread)} placement="right">
           {unreadMark(unread)}
         </Tooltip>
       ) : total > 0 ? (
-        <Tooltip title={t.layout.totalCount(total)} placement="right">
+        <Tooltip inControl title={t.layout.totalCount(total)} placement="right">
           <NavCount n={total} />
         </Tooltip>
       ) : null;
@@ -426,7 +427,7 @@ function Shell({ username, userId }: { username: string; userId: number }) {
           </span>
         ),
         label: (
-          <Tooltip title={`${a.email} · ${t.layout.accountStatus[a.status]}${a.lastError ? `：${a.lastError}` : ''}`} placement="right">
+          <Tooltip inControl title={`${a.email} · ${t.layout.accountStatus[a.status]}${a.lastError ? `：${a.lastError}` : ''}`} placement="right">
             <Flex justify="space-between" align="center" gap={8}>
               <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{a.name}</span>
               {!openKeys.includes(`acc:${a.id}`) && a.inboxUnread > 0 && <span style={{ marginInlineEnd: 18 }}>{unreadMark(a.inboxUnread)}</span>}
@@ -487,7 +488,7 @@ function Shell({ username, userId }: { username: string; userId: number }) {
           key: 'view:waiting',
           icon: <HourglassOutlined />,
           label: (
-            <Tooltip title={followUpsDue ? t.layout.mail.followUpsDue(followUpsDue) : t.layout.mail.waitingHint} placement="right">
+            <Tooltip inControl title={followUpsDue ? t.layout.mail.followUpsDue(followUpsDue) : t.layout.mail.waitingHint} placement="right">
               {row(t.layout.mail.waiting, followUpsDue ? count(followUpsDue, 'unread') : count(st?.waitingTotal ?? 0))}
             </Tooltip>
           ),

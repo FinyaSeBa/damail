@@ -1,6 +1,6 @@
 import { DeleteOutlined, EditOutlined, FolderOutlined, KeyOutlined, PlusOutlined, SignatureOutlined, SyncOutlined } from '@ant-design/icons';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { App, Button, Drawer, Empty, Flex, Popconfirm, Space, Spin, Switch, Table, Tag, Tooltip, Typography } from 'antd';
+import { App, Button, Drawer, Empty, Flex, Popconfirm, Space, Spin, Switch, Table, Tag, Typography } from 'antd';
 import { useEffect, useState } from 'react';
 import { SignatureModal } from '../../components/SignatureModal';
 import { AccountOrderButton } from '../../components/AccountOrderButton';
@@ -13,6 +13,7 @@ import { AccountForm, minutes, useSyncDefaults } from './AccountForm';
 import { oauthProviderOf, startOAuth, useOAuthChannel } from './OAuth';
 import { TableFill } from '../../components/TableFill';
 import { t } from '../../i18n';
+import { Tooltip } from '../../components/Tooltip';
 
 const STATUS_COLOR: Record<AccountSummary['status'], string> = {
   idle: 'success',

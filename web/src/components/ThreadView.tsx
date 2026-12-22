@@ -27,7 +27,7 @@ import {
   WarningOutlined,
 } from '@ant-design/icons';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Alert, App, Button, Card, Dropdown, Empty, Flex, Spin, Tag, Tooltip, Typography, theme, type MenuProps } from 'antd';
+import { Alert, App, Button, Card, Dropdown, Empty, Flex, Spin, Tag, Typography, theme, type MenuProps } from 'antd';
 import { useCallback, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
 import { useNavigate } from 'react-router';
 import {
@@ -61,6 +61,7 @@ import { SecurityBanner } from './SecurityBanner';
 import { MessageLabels } from './Labels';
 import { MessageContextMenu, type MessageMenuTarget } from './MessageContextMenu';
 import { TranslationView, useMessageTranslation } from './Translation';
+import { Tooltip } from './Tooltip';
 
 const DRAFT_STATUS_COLOR: Record<string, string> = {
   draft: 'default',

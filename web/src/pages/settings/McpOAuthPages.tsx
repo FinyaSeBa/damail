@@ -1,6 +1,6 @@
 import { DeleteOutlined, PlusOutlined } from '@ant-design/icons';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Alert, App, Button, Checkbox, Flex, Form, Input, InputNumber, Modal, Popconfirm, Radio, Switch, Table, Tag, Tooltip, Typography } from 'antd';
+import { Alert, App, Button, Checkbox, Flex, Form, Input, InputNumber, Modal, Popconfirm, Radio, Switch, Table, Tag, Typography } from 'antd';
 import { useEffect, useState } from 'react';
 import { api, type McpAuthorization, type McpOAuthClient, type McpOAuthClientDoc, type McpOAuthInfo, type McpOAuthSettings } from '../../api';
 import { ProxyField } from '../../components/ProxyField';
@@ -11,6 +11,7 @@ import { useIsMobile } from '../../hooks/viewport';
 import { fromNow } from '../../lib/format';
 import { horizontalForm, tip } from '../../lib/form';
 import { t } from '../../i18n';
+import { Tooltip } from '../../components/Tooltip';
 
 const SCOPE_COLOR: Record<string, string> = { 'mail:organize': 'blue', 'mail:draft': 'gold', 'mail:send': 'red' };
 

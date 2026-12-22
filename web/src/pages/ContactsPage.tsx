@@ -1,6 +1,6 @@
 import { EditOutlined, PlusOutlined } from '@ant-design/icons';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { App, Button, Flex, Input, Popover, Segmented, Skeleton, Space, Switch, Table, Tag, Tooltip, Typography } from 'antd';
+import { App, Button, Flex, Input, Popover, Segmented, Skeleton, Space, Switch, Table, Tag, Typography } from 'antd';
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { api, type ContactRow, type IgnoredSender } from '../api';
@@ -11,6 +11,7 @@ import { DEFAULT_PAGE_SIZE, Paging } from '../components/Paging';
 import { useIsMobile, useIsTablet } from '../hooks/viewport';
 import { fromNow, fullDate } from '../lib/format';
 import { t } from '../i18n';
+import { Tooltip } from '../components/Tooltip';
 
 type Filter = 'all' | 'ignored';
 type Sort = 'count' | 'recent';

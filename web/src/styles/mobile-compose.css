@@ -224,6 +224,24 @@
   max-height: 100dvh;
 }
 
+/* 软键盘弹出时只占键盘上方的可见区域（变量见 hooks/keyboardViewport.ts），光标和发送栏不会被盖住 */
+:root[data-keyboard='open'] .compose-modal.is-narrow .ant-modal {
+  top: var(--kb-top);
+  vertical-align: top;
+}
+:root[data-keyboard='open'] .compose-modal.is-narrow .ant-modal-body,
+:root[data-keyboard='open'] .compose-modal.is-narrow:not(.is-editing) .ant-modal-body {
+  height: var(--kb-height);
+  max-height: var(--kb-height);
+}
+:root[data-keyboard='open'] .compose-modal.is-narrow .cv-foot {
+  padding-bottom: 10px;
+}
+/* 键盘和它上面的工具条是半透明的，遮罩换成实色，免得透出下面的邮件 */
+:root[data-keyboard='open'] .compose-modal.is-narrow .ant-modal-mask {
+  background: var(--ant-color-bg-layout);
+}
+
 .compose-modal.is-narrow .cv-head {
   box-sizing: border-box;
   min-height: calc(52px + var(--sat));

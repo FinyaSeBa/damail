@@ -15,7 +15,6 @@ import {
   Skeleton,
   Switch,
   Tag,
-  Tooltip,
   Typography,
   theme,
 } from 'antd';
@@ -29,6 +28,7 @@ import { BarList, ColumnChart, StatTile, useChartColors } from '../components/ch
 import { shortDate } from '../lib/format';
 import { EmptyBlock } from '../components/EmptyBlock';
 import { useIsCompact } from '../hooks/viewport';
+import { Tooltip } from '../components/Tooltip';
 
 export function ReportsPage() {
   const { id } = useParams();

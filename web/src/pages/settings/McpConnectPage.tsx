@@ -1,12 +1,13 @@
 import { useQuery } from '@tanstack/react-query';
 import { KeyOutlined, RightOutlined, SafetyCertificateOutlined } from '@ant-design/icons';
-import { Descriptions, Flex, Tag, Tooltip, Typography, theme } from 'antd';
+import { Descriptions, Flex, Tag, Typography, theme } from 'antd';
 import type { CSSProperties, ReactNode } from 'react';
 import { Link } from 'react-router';
 import { api, type McpOAuthInfo } from '../../api';
 import { SettingsPage } from '../../components/SettingsPage';
 import { useIsMobile } from '../../hooks/viewport';
 import { t } from '../../i18n';
+import { Tooltip } from '../../components/Tooltip';
 
 const origin = window.location.origin;
 

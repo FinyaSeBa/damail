@@ -28,10 +28,11 @@ import { Color, FontSize, TextStyle } from '@tiptap/extension-text-style';
 import { Placeholder } from '@tiptap/extensions';
 import { EditorContent, useEditor, useEditorState, type Editor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
-import { App, Button, Divider, Dropdown, Flex, Input, Popover, Tooltip, theme } from 'antd';
+import { App, Button, Divider, Dropdown, Flex, Input, Popover, theme } from 'antd';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { t } from '../i18n';
 import { imageToDataUrl, isImageFile } from '../lib/inlineImage';
+import { Tooltip } from './Tooltip';
 
 type Props = {
   /** HTML 正文 */
