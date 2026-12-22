@@ -216,13 +216,14 @@ describe('开放接口：MCP 批量请求', () => {
   }
 
   test('批量 100 个调用：每个都有记录，参数各自对应，一次写入', async () => {
+    // 不用 search_emails：搜索有并发和排队上限，一次 50 条会被拒绝一部分
     const since = await lastId();
-    const res = await batch(Array.from({ length: 100 }, (_, i) => (i % 2 ? call(i, 'get_stats') : call(i, 'search_emails', { query: `batch-${i}`, limit: 1 }))));
+    const res = await batch(Array.from({ length: 100 }, (_, i) => (i % 2 ? call(i, 'get_stats') : call(i, 'list_contacts', { query: `batch-${i}` }))));
     assert.equal(res.status, 200, res.text);
     const list = await added(since, 100);
     list.forEach((r, i) => {
       assert.equal(r.action, 'mcp.call');
-      assert.equal(r.target, i % 2 ? 'get_stats' : 'search_emails');
+      assert.equal(r.target, i % 2 ? 'get_stats' : 'list_contacts');
       assert.equal(r.status, 200);
       assert.equal(r.source, 'mcp');
       assert.equal(r.actor, `key:${env.apiKey.row.id}`);

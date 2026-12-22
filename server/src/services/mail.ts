@@ -13,6 +13,7 @@ import { guardInsight, riskCondSql, risksFor, securityFor, securityMode, type Ri
 import { L } from '../i18n/index.js';
 import { completeMessage } from './message-source.js';
 import { accountOrder } from './account-order.js';
+import { runSearch } from './search-timeout.js';
 
 /** 访问范围：API Key 可以限定只能看某些账户，null 表示全部 */
 export type Scope = { accountIds: number[] | null };
@@ -159,7 +160,7 @@ export function addressLabel(name?: string | null, address?: string | null) {
 /** 「全部标为已读」：和会话列表同样的筛选条件下所有未读邮件的 id（等回复视图不支持，按全部算） */
 export async function unreadMessageIds(opts: Omit<ListOptions, 'cursor' | 'limit'>, max = 5000): Promise<number[]> {
   const conds = [...(await buildFilters({ ...opts, view: opts.view === 'waiting' ? 'all' : opts.view })), eq(messages.seen, false)];
-  const result = await db.execute<{ id: string }>(sql`
+  const result = await runSearch(Boolean(opts.q), (conn) => conn.execute<{ id: string }>(sql`
     SELECT ${messages.id} AS id
     FROM ${messages}
     JOIN ${folders} ON ${folders.id} = ${messages.folderId}
@@ -168,7 +169,7 @@ export async function unreadMessageIds(opts: Omit<ListOptions, 'cursor' | 'limit
     ${whereSql(conds)}
     ORDER BY ${messages.date} DESC
     LIMIT ${max}
-  `);
+  `));
   return result.rows.map((r) => Number(r.id));
 }
 
@@ -195,7 +196,7 @@ export async function listThreads(opts: ListOptions & { group?: 'thread' | 'mess
   // 两边互相包含（最新一封是同一封）时留邮件多的那个。被并进去的会话放进 copy_threads
   const merge = !opts.accountId && !opts.folderId;
 
-  const result = await db.execute<{
+  const result = await runSearch(Boolean(opts.q), (conn) => conn.execute<{
     thread_id: string;
     last_date: Date;
     latest_id: string;
@@ -246,7 +247,7 @@ export async function listThreads(opts: ListOptions & { group?: 'thread' | 'mess
     ${cursor ? sql`WHERE (last_date, latest_id) < (${cursor.date}::timestamptz, ${cursor.id}::bigint)` : sql``}
     ORDER BY last_date DESC, latest_id DESC
     LIMIT ${limit + 1}
-  `);
+  `));
 
   const rows = result.rows.slice(0, limit);
   const hasMore = result.rows.length > limit;
@@ -373,7 +374,7 @@ async function messagePage(opts: ListOptions, limit: number) {
   const conds = await buildFilters(opts);
   if (cursor) conds.push(sql`(${messages.date}, ${messages.id}) < (${cursor.date}::timestamptz, ${cursor.id})`);
 
-  const rows = await db
+  const rows = await runSearch(Boolean(opts.q), (conn) => conn
     .select({
       ...summaryColumns,
       threadId: messages.threadId,
@@ -389,7 +390,7 @@ async function messagePage(opts: ListOptions, limit: number) {
     .leftJoin(messageInsights, eq(messageInsights.messageId, messages.id))
     .where(and(...conds))
     .orderBy(sql`${messages.date} DESC, ${messages.id} DESC`)
-    .limit(limit + 1);
+    .limit(limit + 1));
 
   const page = rows.slice(0, limit);
   const risks = await risksFor(page.map((r) => ({ id: r.id, phishing: r.insight?.phishing })));
@@ -436,7 +437,7 @@ export async function searchMessages(opts: ListOptions & { dedupe?: boolean; inc
   const limit = clampLimit(opts.limit, include.has('text') ? 50 : 200);
   const cursor = decodeCursor(opts.cursor);
   const conds = await buildFilters({ ...opts, view: opts.view ?? 'all' });
-  const select = (conn: Pick<typeof db, 'select'> = db) =>
+  const select = (conn: Pick<typeof db, 'select'>) =>
     conn
       .select({
         id: messages.id,
@@ -491,21 +492,24 @@ export async function searchMessages(opts: ListOptions & { dedupe?: boolean; inc
       ORDER BY date DESC, id DESC LIMIT ${limit + 1}
     `;
     // 分组和取详情用同一个快照，中间有邮件被删除或移动时也不会缺记录。
-    const { groups, found, more } = await db.transaction(
+    const { groups, found, more } = await runSearch(
+      Boolean(opts.q),
       async (tx) => {
         const res = await tx.execute<{ id: string; seen: boolean; flagged: boolean; copies: Copy[] }>(grouped);
         const groups = res.rows.slice(0, limit);
         const found = groups.length ? await select(tx).where(inArray(messages.id, groups.map((g) => Number(g.id)))) : [];
         return { groups, found, more: res.rows.length > limit };
       },
-      { isolationLevel: 'repeatable read', accessMode: 'read only' },
+      { isolationLevel: 'repeatable read' },
     );
     hasMore = more;
     const byId = new Map(found.map((r) => [r.id, r]));
     rows = groups.map((g) => ({ ...byId.get(Number(g.id))!, seen: g.seen, flagged: g.flagged, copies: g.copies.slice(1) }));
   } else {
     if (cursor) conds.push(sql`(${messages.date}, ${messages.id}) < (${cursor.date}::timestamptz, ${cursor.id}::bigint)`);
-    const found = await select().where(and(...conds)).orderBy(sql`${messages.date} DESC, ${messages.id} DESC`).limit(limit + 1);
+    const found = await runSearch(Boolean(opts.q), (conn) =>
+      select(conn).where(and(...conds)).orderBy(sql`${messages.date} DESC, ${messages.id} DESC`).limit(limit + 1),
+    );
     hasMore = found.length > limit;
     rows = found.slice(0, limit);
   }
@@ -945,7 +949,7 @@ export async function searchCandidates(scope: Scope, q: string, groups: string[]
   const score = groupHits.length ? sql.join(groupHits, sql` + `) : sql`0::int`;
   if (groupHits.length) conds.push(sql`(${score}) > 0`);
 
-  const rows = await db
+  const rows = await runSearch(true, (conn) => conn
     .select({
       id: messages.id,
       threadId: messages.threadId,
@@ -972,7 +976,7 @@ export async function searchCandidates(scope: Scope, q: string, groups: string[]
     .leftJoin(messageInsights, eq(messageInsights.messageId, messages.id))
     .where(and(...conds))
     .orderBy(sql`(${score}) DESC, ${messages.date} DESC, ${messages.id} DESC`)
-    .limit(limit);
+    .limit(limit));
   const risks = await risksFor(rows.map((r) => ({ id: r.id, phishing: r.phishing })));
   return rows.map(({ phishing: _p, ...r }) => ({
     ...r,

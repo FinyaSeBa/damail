@@ -29,6 +29,7 @@ import {
   updateDraft,
 } from '../services/drafts.js';
 import { bus, type HubEvent } from '../lib/events.js';
+import { MAX_QUERY_LENGTH, queryTooLong } from '../lib/search-query.js';
 import {
   getAttachment,
   getMessage,
@@ -370,7 +371,7 @@ export const v1Routes = new Hono<AppEnv>()
         view: z.string().optional(),
         account: z.number().int().optional(),
         folder: z.number().int().optional(),
-        q: z.string().max(2000).optional(),
+        q: z.string().max(MAX_QUERY_LENGTH, { error: queryTooLong }).optional(),
       })
       .parse(await body(c));
     const scope = c.var.auth.scope;

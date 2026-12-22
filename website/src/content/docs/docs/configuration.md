@@ -27,6 +27,7 @@ With the repository's `docker-compose.yml`, put these in the `.env` file next to
 | `POLL_INTERVAL_SEC` | `300` | Default polling interval in seconds, adjustable per mailbox. Inboxes use IDLE and poll as a fallback |
 | `MAX_MESSAGE_MB` | `30` | Background preview threshold; larger messages sync 2 MB initially and are fetched in full and cached when read or downloaded |
 | `SEND_DELAY_SEC` | `10` | Delay after clicking send, during which you can undo |
+| `SEARCH_TIMEOUT_SEC` | `15` | Longest a single search may run in the database, in seconds, before it's canceled; `0` means no limit |
 | `MAX_ATTACHMENT_MB` | `25` | Total attachment size limit when composing |
 | `ALLOW_PRIVATE_WEBHOOKS` | `false` | Allow notification channels to post to private network addresses (e.g. a self-hosted n8n) |
 

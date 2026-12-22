@@ -16,6 +16,7 @@ import { costOf, recordAiRequest, setAnthropicUsage, setOpenAIResponsesUsage, se
 type AssistantConfig = Awaited<ReturnType<typeof getAssistantAiConfig>> & { session: string };
 import { ANALYTICS_RANGES, getAnalytics, type AnalyticsRange } from './analytics.js';
 import { createDraft, deleteDraft, listDrafts, submitDraft } from './drafts.js';
+import { MAX_QUERY_CONDITIONS, MAX_QUERY_LENGTH, queryTooLong } from '../lib/search-query.js';
 import { getMessage, getStats, getThread, listAccountsWithStats, searchMessages, type MessageDetail } from './mail.js';
 import { TZ, latestReport } from './reports.js';
 
@@ -50,7 +51,7 @@ const tools = {
       '多个词表示同时包含，不支持 OR，想找几种说法就分别搜几次。为空返回最新邮件。' +
       '常用：账单 / 付款用 category:finance，待回复用 is:needs-reply，验证码用 has:code，重要用 priority:high。',
     schema: z.object({
-      query: z.string().optional().describe('搜索语句'),
+      query: z.string().max(MAX_QUERY_LENGTH, { error: queryTooLong }).optional().describe(`搜索语句，最多 ${MAX_QUERY_CONDITIONS} 个条件`),
       limit: z.number().int().min(1).max(30).optional().describe('返回条数，默认 15'),
     }),
   },
