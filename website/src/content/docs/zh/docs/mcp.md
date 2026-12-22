@@ -40,7 +40,7 @@ ChatGPT 等不方便填 Key 的客户端用 OAuth 登录授权，见 [ChatGPT �
 |---|---|---|
 | `read`（总是包含） | 读取邮件、会话、附件、草稿、统计、报告、通讯录 | `list_accounts` `list_folders` `search_emails` `semantic_search` `get_email` `get_thread` `get_attachment` `get_stats` `list_waiting` `list_subscriptions` `list_contacts` `translate_email` `get_report` `list_reports` `list_drafts` `get_draft` |
 | `organize` | 标记已读 / 星标、标记无需回复、归档、删除到已删除、移动、跟进提醒 | `mark_emails` `move_emails` `set_needs_reply` `set_follow_up` `clear_follow_up` |
-| `draft` | 写草稿、回复、转发，提交审批，撤销 | `create_draft` `update_draft` `delete_draft` `request_send` `cancel_send` |
+| `draft` | 写草稿、回复、转发，提交审批，撤销 | `create_draft` `update_draft` `delete_draft` `add_attachment` `remove_attachment` `request_send` `cancel_send` |
 | `send` | 不经审批直接发送（仍有撤销窗口）、退订 | `send_draft` `unsubscribe` |
 | `automation` | 查看、试运行、创建、修改、删除收信规则；管理忽略名单；列出通知渠道（不含密钥） | `list_rules` `test_rule` `create_rule` `update_rule` `delete_rule` `list_channels` `list_ignored_senders` `ignore_sender` `unignore_sender` |
 

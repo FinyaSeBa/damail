@@ -3,6 +3,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import { Hono } from 'hono';
+import { detectMimeType } from 'nodemailer/lib/mime-funcs';
 import { z } from 'zod';
 import { actorOf, requireAuth, type AppEnv, type AuthContext } from '../auth/index.js';
 import { config } from '../config.js';
@@ -27,6 +28,7 @@ import { moveMessages, setFlags, setReplyDismissed } from '../services/actions.j
 import { clearFollowUp, setFollowUp } from '../services/followups.js';
 import { listSubscriptions, unsubscribe } from '../services/subscriptions.js';
 import {
+  addAttachment,
   cancelDraft,
   composeText,
   createDraft,
@@ -34,6 +36,7 @@ import {
   getDraft,
   listDrafts,
   queueDraft,
+  removeAttachment,
   submitDraft,
   updateDraft,
 } from '../services/drafts.js';
@@ -89,6 +92,7 @@ function instructionsFor(scopes: string[], oauth = false) {
   if (scopes.includes('draft')) {
     lines.push(
       L('- 回复 / 转发：用 create_draft（mode=reply|replyAll|forward 并传 source_message_id）生成草稿，收件人、主题、引用原文和会话头会自动填好，只需写 body。需要等对方答复时可以传 follow_up_days，发出后这么多天没回复会提醒用户。', '- Reply / forward: use create_draft (mode=reply|replyAll|forward with source_message_id). Recipients, subject, quoted original and thread headers are filled in automatically; only write the body. If a reply is expected, pass follow_up_days to remind the user when none arrives within that many days.'),
+      L('- 附件：先建草稿，再用 add_attachment 逐个添加。要附上已有邮件里的附件时传 message_id 和 attachment_index，不用先读出内容；只附用户要求发送的文件。', '- Attachments: create the draft first, then call add_attachment once per file. To reuse an attachment from an existing email, pass message_id and attachment_index instead of reading its content. Only attach files the user asked to send.'),
       scopes.includes('send')
         ? L(`- 发送：send_draft 会在 ${config.sendDelaySec} 秒后发出，期间可用 cancel_send 撤销。除非用户明确要求直接发送，否则优先用 request_send 交给用户审批。`, `- Sending: send_draft sends after ${config.sendDelaySec} seconds and can be undone with cancel_send in the meantime. Unless the user explicitly asks to send directly, prefer request_send so the user approves it.`)
         : L('- 发送：当前 API Key 没有直接发信权限，请用 request_send 提交，用户在 DaMail 网页上确认后才会发出。', '- Sending: this API key cannot send directly. Use request_send; the email goes out only after the user confirms it on the DaMail web app.'),
@@ -125,7 +129,7 @@ function draftForAgent(d: Draft, withText = false) {
     body: d.body,
     includeQuote: d.includeQuote,
     followUpDays: d.followUpDays,
-    attachments: d.attachments.map((a) => ({ filename: a.filename, size: a.size })),
+    attachments: d.attachments.map((a, index) => ({ index, filename: a.filename, contentType: a.contentType, size: a.size })),
     note: d.note,
     error: d.error,
     sendAt: d.sendAt,
@@ -188,6 +192,46 @@ function forAgent(m: MessageDetail, includeHtml = false) {
     ...(includeHtml ? { html: m.html } : {}),
     ...(m.truncated ? { note: L('原始邮件过大，仅同步了前 2MB，附件可能不完整', 'The original email was too large; only the first 2 MB was synced and attachments may be incomplete') } : {}),
   };
+}
+
+/** 严格校验：Buffer.from 会忽略非法字符，内容残缺时不报错 */
+function decodeBase64(value: string) {
+  const data = value.replace(/\s+/g, '');
+  if (!data || data.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) {
+    throw new Error(L('content_base64 不是有效的 Base64 内容', 'content_base64 is not valid Base64'));
+  }
+  return Buffer.from(data, 'base64');
+}
+
+type AttachmentInput = {
+  filename?: string;
+  content_type?: string;
+  content_base64?: string;
+  text?: string;
+  message_id?: number;
+  attachment_index?: number;
+};
+
+/** 附件内容有三种来源，必须且只能传一种 */
+async function attachmentFile(auth: AuthContext, a: AttachmentInput) {
+  const fromMessage = a.message_id !== undefined || a.attachment_index !== undefined;
+  if ([a.content_base64 !== undefined, a.text !== undefined, fromMessage].filter(Boolean).length !== 1) {
+    throw new Error(
+      L('content_base64、text、message_id + attachment_index 三种来源必须且只能传一种', 'Pass exactly one source: content_base64, text, or message_id + attachment_index'),
+    );
+  }
+  if (fromMessage) {
+    if (a.message_id === undefined || a.attachment_index === undefined) {
+      throw new Error(L('message_id 和 attachment_index 要一起传', 'message_id and attachment_index must be passed together'));
+    }
+    const att = await getAttachment(auth.scope, a.message_id, a.attachment_index);
+    if (!att) throw new Error(L('附件不存在或无权访问', 'Attachment does not exist or is not accessible'));
+    return { name: a.filename ?? att.filename, type: a.content_type ?? att.contentType, content: att.content };
+  }
+  if (!a.filename) throw new Error(L('需要提供 filename', 'filename is required'));
+  const content = a.text !== undefined ? Buffer.from(a.text, 'utf8') : decodeBase64(a.content_base64!);
+  if (!content.length) throw new Error(L('附件内容为空', 'The attachment is empty'));
+  return { name: a.filename, type: a.content_type ?? detectMimeType(a.filename), content };
 }
 
 const TEXT_TYPES = /^(text\/|application\/(json|xml|csv|javascript))/i;
@@ -707,6 +751,47 @@ function registerDraftTools(server: McpServer, auth: AuthContext, visible: strin
   );
 
   server.registerTool(
+    'add_attachment',
+    {
+      title: L('添加附件', 'Add attachment'),
+      description: L(
+        `给草稿添加一个附件，多个文件分多次调用。内容三选一：content_base64（任意文件）、text（文本文件）、message_id + attachment_index（直接复制已有邮件里的附件，不用传内容）。单次请求不能超过 16 MB，Base64 编码后约合 11 MB 的文件；草稿附件总大小不能超过 ${config.maxAttachmentBytes / 1024 / 1024} MB。`,
+        `Add one attachment to a draft; call once per file. Pass exactly one source: content_base64 (any file), text (text files), or message_id + attachment_index (copies an attachment from an existing email without passing its content). A request cannot exceed 16 MB, about an 11 MB file once Base64-encoded; a draft's attachments cannot exceed ${config.maxAttachmentBytes / 1024 / 1024} MB in total.`,
+      ),
+      inputSchema: {
+        id: z.number().int().describe(L('草稿 ID', 'Draft ID')),
+        filename: z.string().trim().min(1).max(255).regex(/^[^\x00-\x1f\x7f]+$/).optional().describe(L('文件名，包含扩展名；复制邮件附件时默认用原文件名', 'File name with extension; defaults to the original name when copying from an email')),
+        content_type: z
+          .string()
+          .regex(/^[\w.+-]+\/[\w.+-]+$/)
+          .max(255)
+          .optional()
+          .describe(L('MIME 类型，不填时按扩展名识别', 'MIME type; detected from the extension when omitted')),
+        content_base64: z.string().optional().describe(L('文件内容的标准 Base64 编码，不带 data: 前缀', 'File content as standard Base64, without a data: prefix')),
+        text: z.string().optional().describe(L('文本文件的内容，按 UTF-8 保存', 'Content of a text file, saved as UTF-8')),
+        message_id: z.number().int().optional().describe(L('附件所在的邮件 ID', 'ID of the email that has the attachment')),
+        attachment_index: z.number().int().min(0).optional().describe(L('附件序号（get_email 返回的 attachments[].index）', 'Attachment index (attachments[].index from get_email)')),
+      },
+      annotations: write,
+    },
+    async ({ id, ...a }) => attempt(async () => draftForAgent(await addAttachment(auth, id, await attachmentFile(auth, a)))),
+  );
+
+  server.registerTool(
+    'remove_attachment',
+    {
+      title: L('移除附件', 'Remove attachment'),
+      description: L('移除草稿里的一个附件。移除后其余附件的序号会变，以返回结果为准。', 'Remove one attachment from a draft. The remaining indexes shift; use the ones in the result.'),
+      inputSchema: {
+        id: z.number().int().describe(L('草稿 ID', 'Draft ID')),
+        index: z.number().int().min(0).describe(L('附件序号（get_draft 返回的 attachments[].index）', 'Attachment index (attachments[].index from get_draft)')),
+      },
+      annotations: write,
+    },
+    async ({ id, index }) => attempt(async () => draftForAgent(await removeAttachment(auth, id, index))),
+  );
+
+  server.registerTool(
     'request_send',
     {
       title: L('提交发送审批', 'Submit for approval'),
@@ -1088,7 +1173,12 @@ export const mcpRoutes = new Hono<AppEnv>().use(requireAuth('read', { oauth: tru
       return c.json({ error: 'insufficient_scope', scope: missing.join(' '), resource_metadata: resourceMetadataUrl() }, 403);
     }
   }
-  const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+  const transport = new WebStandardStreamableHTTPServerTransport({
+    sessionIdGenerator: undefined,
+    enableJsonResponse: true,
+    // SDK 默认只收 4 MB
+    maxRequestBodySize: config.maxMcpRequestBytes,
+  });
   const server = createMcpServer(auth);
   await server.connect(transport);
   try {

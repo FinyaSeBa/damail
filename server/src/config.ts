@@ -168,6 +168,8 @@ export const config = {
   sendDelaySec: Number(env.SEND_DELAY_SEC ?? 10),
   // 通知渠道默认不能推送到内网地址（防止借 Webhook 探测内网），自建的内网服务需要显式打开
   allowPrivateWebhooks: env.ALLOW_PRIVATE_WEBHOOKS === 'true',
+  // MCP 单次请求的大小上限：工具参数里可以带 Base64 附件
+  maxMcpRequestBytes: 16 * 1024 * 1024,
   maxAttachmentBytes: Number(env.MAX_ATTACHMENT_MB ?? 25) * 1024 * 1024,
   webDist: env.WEB_DIST ? path.resolve(env.WEB_DIST) : undefined,
   // 开发时没有 webDist，页面请求转给 Vite

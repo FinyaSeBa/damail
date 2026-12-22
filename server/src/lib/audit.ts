@@ -67,7 +67,7 @@ function write(rows: Row[]) {
 
 // 密码、密钥、令牌一律不记；邮件正文、对话内容只记长度
 const SECRET = /pass|secret|token|apikey|api_key|authorization|credential|cookie|private|^key$|^code$|^auth$|^endpoint$|verifier/i;
-const CONTENT = /^(html|text|body|content|htmlbody|textbody|messages|prompt|system)$/i;
+const CONTENT = /^(html|text|body|content|htmlbody|textbody|messages|prompt|system|content_base64)$/i;
 
 export function sanitize(value: unknown, depth = 0): unknown {
   if (value === null || value === undefined || typeof value === 'number' || typeof value === 'boolean') return value;
