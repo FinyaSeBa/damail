@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { buildFolderTree, flattenFolderTree, isAggregateFolder, type FolderNode, type FolderSource } from '../src/lib/folderTree.ts';
+import { buildFolderTree, flattenFolderTree, isAggregateFolder, isSystemFolder, type FolderNode, type FolderSource } from '../src/lib/folderTree.ts';
 
 const RANK = ['\\Inbox', '\\Sent', '\\Trash'];
 const inbox = (f: FolderSource) => f.path.toUpperCase() === 'INBOX';
@@ -58,4 +58,16 @@ test('展开时保留符合条件的文件夹和它们的上级', () => {
 test('汇总文件夹包括 Gmail 没有标明用途的「重要」', () => {
   const list = [folder('[Gmail]/All', { specialUse: '\\All' }), folder('Starred', { specialUse: '\\Flagged' }), folder('[Gmail]/Important'), folder('[Gmail]/Sent', { specialUse: '\\Sent' }), folder('Important')];
   assert.deepEqual(list.map(isAggregateFolder), [true, true, true, false, false]);
+});
+
+test('区分邮箱自带的文件夹和自己建的文件夹', () => {
+  const system = [
+    folder('INBOX'),
+    folder('已发送', { specialUse: '\\Sent' }),
+    folder('[Gmail]/重要'),
+    folder('病毒文件夹'),
+    folder('Outbox'),
+  ];
+  for (const f of system) assert.equal(isSystemFolder(f), true, f.path);
+  for (const f of [folder('Test'), folder('Test/Test1'), folder('INBOX/客户'), folder('项目/Outbox')]) assert.equal(isSystemFolder(f), false, f.path);
 });

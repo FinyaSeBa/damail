@@ -9,9 +9,10 @@ import { api, type Account, type AccountSummary, type Folder } from '../../api';
 import { useAccounts, useFolders } from '../../hooks/data';
 import { useIsMobile } from '../../hooks/viewport';
 import { folderTree, fromNow } from '../../lib/format';
-import { isAggregateFolder, type FolderNode } from '../../lib/folderTree';
+import { isAggregateFolder, isSystemFolder, type FolderNode } from '../../lib/folderTree';
 import { AccountForm, minutes, useSyncDefaults } from './AccountForm';
 import { oauthProviderOf, startOAuth, useOAuthChannel } from './OAuth';
+import { FolderIcon } from '../../components/FolderIcon';
 import { TableFill } from '../../components/TableFill';
 import { t } from '../../i18n';
 import { Tooltip } from '../../components/Tooltip';
@@ -27,11 +28,26 @@ const STATUS_COLOR: Record<AccountSummary['status'], string> = {
 // 窄列的表头不折行
 const noWrap = () => ({ style: { whiteSpace: 'nowrap' as const } });
 
-type FolderRow = Omit<FolderNode<Folder>, 'children'> & { children?: FolderRow[] };
+type FolderRow = Omit<FolderNode<Folder>, 'children'> & { children?: FolderRow[]; heading?: boolean };
 
 // 没有下级的不能带空的 children，否则 Table 会显示展开按钮
 const folderRows = (nodes: FolderNode<Folder>[]): FolderRow[] =>
   nodes.map(({ children, ...n }) => (children.length ? { ...n, children: folderRows(children) } : n));
+
+// 邮箱自带的和用户自己建的分成两组，每组前面加一行标题。下级文件夹跟着上级走，不拆开
+const groupedFolderRows = (list: Folder[]): FolderRow[] => {
+  const tree = folderTree(list);
+  const isSystem = (n: FolderNode<Folder>) => !!n.folder && isSystemFolder(n.folder);
+  const group = (key: string, name: string, nodes: FolderNode<Folder>[]): FolderRow[] =>
+    nodes.length ? [{ key: `heading:${key}`, name, folder: null, heading: true }, ...folderRows(nodes)] : [];
+  return [
+    ...group('system', t.accounts.systemFolders, tree.filter(isSystem)),
+    ...group('custom', t.accounts.customFolders, tree.filter((n) => !isSystem(n))),
+  ];
+};
+
+// 标题行占满整行
+const headingSpan = (span: number) => (row: FolderRow) => (row.heading ? { colSpan: span } : {});
 
 function FoldersDrawer({ account, onClose }: { account: Account | null; onClose: () => void }) {
   const { message } = App.useApp();
@@ -91,14 +107,31 @@ function FoldersDrawer({ account, onClose }: { account: Account | null; onClose:
         size="small"
         pagination={false}
         scroll={{ x: 320 }}
-        dataSource={folderRows(folderTree(list))}
+        dataSource={groupedFolderRows(list)}
+        rowClassName={(row) => (row.heading ? 'folder-heading-row' : '')}
         expandable={{ defaultExpandAllRows: true }}
         columns={[
-          { title: t.accounts.folder, dataIndex: 'name', ellipsis: true },
-          { title: t.accounts.messageCount, render: (_, { folder: f }) => f?.totalCount, width: 80 },
+          {
+            title: t.accounts.folder,
+            ellipsis: true,
+            onCell: headingSpan(3),
+            render: (_, row) =>
+              row.heading ? (
+                row.name
+              ) : (
+                <span title={row.name}>
+                  <span className="folder-row-icon">
+                    <FolderIcon folder={row.folder} />
+                  </span>
+                  {row.name}
+                </span>
+              ),
+          },
+          { title: t.accounts.messageCount, onCell: headingSpan(0), render: (_, { folder: f }) => f?.totalCount, width: 80 },
           {
             title: t.accounts.sync,
             width: 70,
+            onCell: headingSpan(0),
             render: (_, { folder: f }) => f && <Switch size="small" checked={f.syncEnabled} onChange={(v) => toggle(f, v)} />,
           },
         ]}

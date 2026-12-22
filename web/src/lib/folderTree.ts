@@ -17,6 +17,12 @@ const GMAIL_ROOT = /^\[(Gmail|Google Mail)\]$/;
 export const isAggregateFolder = (f: FolderSource) =>
   f.specialUse ? f.specialUse === '\\All' || f.specialUse === '\\Flagged' : /^\[(Gmail|Google Mail)\]\//.test(f.path);
 
+// 服务商自带、但没有标明用途的文件夹：网易的「病毒文件夹」、微软的「发件箱」和「对话历史记录」
+const BUILT_IN = new Set(['病毒文件夹', 'virus items', '发件箱', 'outbox', '对话历史记录', 'conversation history']);
+
+/** 邮箱自带的文件夹，其余的是用户自己建的 */
+export const isSystemFolder = (f: FolderSource) => !!f.specialUse || isInbox(f.path) || isAggregateFolder(f) || BUILT_IN.has(f.path.toLowerCase());
+
 const isInbox = (path: string) => path.toUpperCase() === 'INBOX';
 
 /**

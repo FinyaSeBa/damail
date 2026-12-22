@@ -7,9 +7,6 @@ import {
   BellOutlined,
   ContactsOutlined,
   ControlOutlined,
-  ContainerOutlined,
-  DeleteOutlined,
-  FolderOutlined,
   GlobalOutlined,
   WarningOutlined,
   FireOutlined,
@@ -78,6 +75,7 @@ import { AccountSettingsModal } from './AccountSettings';
 import { AccountOrderButton } from './AccountOrderButton';
 import { ASSISTANT_EXPANDED_KEY, Assistant, preloadAssistant, readAssistantPref, writeAssistantPref } from './Assistant';
 import { ComposeProvider, useCompose } from './Compose';
+import { FolderIcon } from './FolderIcon';
 import { NavContextMenu, type NavMenuTarget } from './NavContextMenu';
 import { SenderAvatar } from './SenderAvatar';
 import { CHANGELOG_PATH, useUpdateNotice } from './UpdateNotice';
@@ -161,17 +159,6 @@ function NavCount({ n, level = 'total' }: { n: number; level?: CountLevel }) {
 }
 // 这些文件夹的未读没意义，垃圾邮件也不该用红点吸引注意，只显示总封数
 const UNREADLESS = ['\\Sent', '\\Drafts', '\\Junk', '\\Trash'];
-
-const FOLDER_ICONS: Record<string, ReactNode> = {
-  '\\Inbox': <InboxOutlined className="inbox-icon" />,
-  '\\Sent': <SendOutlined />,
-  '\\Drafts': <FileTextOutlined />,
-  '\\Archive': <ContainerOutlined />,
-  '\\All': <MailOutlined />,
-  '\\Flagged': <StarOutlined />,
-  '\\Junk': <WarningOutlined />,
-  '\\Trash': <DeleteOutlined />,
-};
 
 const DRAFT_ICONS: Record<(typeof DRAFT_TABS)[number]['key'], ReactNode> = {
   pending: <AuditOutlined />,
@@ -459,7 +446,7 @@ function Shell({ username, userId }: { username: string; userId: number }) {
               className: f ? undefined : node.folder ? 'nav-folder-off' : 'nav-folder-parent',
               icon: (
                 <span className="anticon" style={{ marginInlineStart: indent }}>
-                  {(node.folder?.specialUse && FOLDER_ICONS[node.folder.specialUse]) || <FolderOutlined />}
+                  <FolderIcon folder={node.folder} />
                 </span>
               ),
               label: (
