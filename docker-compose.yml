@@ -37,6 +37,7 @@ services:
       # 以下可选，留空时使用默认值，说明见 https://damail.app/zh/docs/configuration/
       MAX_MESSAGE_MB: ${MAX_MESSAGE_MB:-}
       SEND_DELAY_SEC: ${SEND_DELAY_SEC:-}
+      SEARCH_TIMEOUT_SEC: ${SEARCH_TIMEOUT_SEC:-}
       MAX_ATTACHMENT_MB: ${MAX_ATTACHMENT_MB:-}
       ALLOW_PRIVATE_WEBHOOKS: ${ALLOW_PRIVATE_WEBHOOKS:-}
       UPDATE_REPO: ${UPDATE_REPO:-}

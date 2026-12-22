@@ -24,6 +24,7 @@ import {
   updateRule,
 } from '../services/rules.js';
 import { audit, auditToolCall } from '../lib/audit.js';
+import { MAX_QUERY_CONDITIONS, MAX_QUERY_LENGTH, queryTooLong } from '../lib/search-query.js';
 import { moveMessages, setFlags, setReplyDismissed } from '../services/actions.js';
 import { clearFollowUp, setFollowUp } from '../services/followups.js';
 import { listSubscriptions, unsubscribe } from '../services/subscriptions.js';
@@ -380,35 +381,36 @@ export function createMcpServer(auth: AuthContext) {
     {
       title: L('搜索邮件', 'Search emails'),
       description:
-        L('在所有已同步邮箱中搜索邮件，按时间倒序返回摘要。query 支持 from: to: subject: account: folder: is:unread is:starred has:attachment after: before: 等语法；为空时返回最新邮件。', 'Search emails across all synced mailboxes, newest first, returning summaries. query supports from: to: subject: account: folder: is:unread is:starred has:attachment after: before: and more; empty returns the latest mail.'),
+        L(`在所有已同步邮箱中搜索邮件，按时间倒序返回摘要。query 支持 from: to: subject: account: folder: is:unread is:starred has:attachment after: before: 等语法，最多 ${MAX_QUERY_CONDITIONS} 个条件；为空时返回最新邮件。`, `Search emails across all synced mailboxes, newest first, returning summaries. query supports from: to: subject: account: folder: is:unread is:starred has:attachment after: before: and more, up to ${MAX_QUERY_CONDITIONS} conditions; empty returns the latest mail.`),
       inputSchema: {
-        query: z.string().optional().describe(L('搜索语句，例如 "from:amazon is:unread after:2026-10-01 发票"', 'Search query, e.g. "from:amazon is:unread after:2026-10-01 invoice"')),
+        query: z.string().max(MAX_QUERY_LENGTH, { error: queryTooLong }).optional().describe(L('搜索语句，例如 "from:amazon is:unread after:2026-10-01 发票"', 'Search query, e.g. "from:amazon is:unread after:2026-10-01 invoice"')),
         account_id: z.number().int().optional().describe(L('只搜索某个账户', 'Only search this account')),
         limit: z.number().int().min(1).max(50).optional().describe(L('返回条数，默认 20', 'Number of results, default 20')),
-        cursor: z.string().optional().describe(L('翻页游标，来自上一次结果的 nextCursor', 'Pagination cursor from the previous result\'s nextCursor')),
+        cursor: z.string().max(200).optional().describe(L('翻页游标，来自上一次结果的 nextCursor', 'Pagination cursor from the previous result\'s nextCursor')),
       },
       annotations: readOnly,
     },
-    async ({ query, account_id, limit, cursor }) => {
-      const res = await searchMessages({ scope, q: query, accountId: account_id, limit: limit ?? 20, cursor });
-      return json({
-        items: res.items.map((m) => ({
-          id: m.id,
-          threadId: m.threadId,
-          account: m.accountEmail,
-          folder: m.folder,
-          subject: m.subject,
-          from: m.fromName ? `${m.fromName} <${m.fromAddress}>` : m.fromAddress,
-          date: m.date,
-          snippet: m.snippet,
-          seen: m.seen,
-          flagged: m.flagged,
-          hasAttachments: m.hasAttachments,
-          ...(m.category ? { category: m.category, priority: m.priority, summary: m.summary } : {}),
-        })),
-        nextCursor: res.nextCursor,
-      });
-    },
+    async ({ query, account_id, limit, cursor }) =>
+      attempt(async () => {
+        const res = await searchMessages({ scope, q: query, accountId: account_id, limit: limit ?? 20, cursor });
+        return {
+          items: res.items.map((m) => ({
+            id: m.id,
+            threadId: m.threadId,
+            account: m.accountEmail,
+            folder: m.folder,
+            subject: m.subject,
+            from: m.fromName ? `${m.fromName} <${m.fromAddress}>` : m.fromAddress,
+            date: m.date,
+            snippet: m.snippet,
+            seen: m.seen,
+            flagged: m.flagged,
+            hasAttachments: m.hasAttachments,
+            ...(m.category ? { category: m.category, priority: m.priority, summary: m.summary } : {}),
+          })),
+          nextCursor: res.nextCursor,
+        };
+      }),
   );
 
   server.registerTool(
@@ -433,7 +435,7 @@ export function createMcpServer(auth: AuthContext) {
     {
       title: L('读取会话', 'Read thread'),
       description: L('读取整个邮件会话（含往来回复），按时间正序。', 'Read a whole email thread (including replies), oldest first.'),
-      inputSchema: { thread_id: z.string().describe(L('会话 ID（threadId）', 'Thread ID (threadId)')) },
+      inputSchema: { thread_id: z.string().max(2000).describe(L('会话 ID（threadId）', 'Thread ID (threadId)')) },
       annotations: readOnly,
     },
     async ({ thread_id }) => {
@@ -799,7 +801,7 @@ function registerDraftTools(server: McpServer, auth: AuthContext, visible: strin
     {
       title: L('提交发送审批', 'Submit for approval'),
       description: L('把草稿提交给用户审批，用户在 DaMail 网页上确认后才会发出。', 'Submit a draft for the user to approve; it is sent only after the user confirms on the DaMail web app.'),
-      inputSchema: { id: z.number().int(), note: z.string().optional().describe(L('给用户的说明，例如为什么要发这封邮件', 'A note for the user, e.g. why this email should be sent')) },
+      inputSchema: { id: z.number().int(), note: z.string().max(2000).optional().describe(L('给用户的说明，例如为什么要发这封邮件', 'A note for the user, e.g. why this email should be sent')) },
       annotations: write,
     },
     async ({ id, note }) =>

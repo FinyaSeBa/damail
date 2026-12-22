@@ -1,6 +1,7 @@
 import { and, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { accounts, folders, messageInsights, messages, type Folder } from '../db/schema.js';
+import { ActionError } from '../lib/action-error.js';
 import { bus } from '../lib/events.js';
 import { whileMoving } from '../lib/moving.js';
 import { graphBatch, type BatchItem } from '../sync/graph.js';
@@ -12,14 +13,7 @@ import { L } from '../i18n/index.js';
 export type FlagPatch = { seen?: boolean; flagged?: boolean; answered?: boolean };
 export type MoveTarget = 'inbox' | 'archive' | 'trash' | 'junk' | { folderId: number };
 
-export class ActionError extends Error {
-  constructor(
-    message: string,
-    readonly status: 400 | 403 | 404 | 409 | 429 | 502 = 400,
-  ) {
-    super(message);
-  }
-}
+export { ActionError };
 
 const FLAG_NAMES: Array<[keyof FlagPatch, string]> = [
   ['seen', '\\Seen'],
