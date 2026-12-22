@@ -37,6 +37,12 @@ async function draftWith(status: 'draft' | 'queued', sendInSec: number | null) {
   return id;
 }
 
+async function draftKey() {
+  const res = await web.request('/api/admin/api-keys', json({ name: 'draft-only', scopes: ['draft'] }));
+  assert.equal(res.status, 201, await res.clone().text());
+  return ((await res.json()) as { key: string }).key;
+}
+
 const sendAt = async (id: number) => (await env.db.query.drafts.findFirst({ where: (d, { eq }) => eq(d.id, id) }))!.sendAt!.getTime();
 
 describe('撤销倒计时暂停', () => {
@@ -57,6 +63,23 @@ describe('撤销倒计时暂停', () => {
     assert.equal(await sendAt(scheduled), before);
     const draft = await draftWith('draft', null);
     assert.equal((await web.request(`/api/v1/drafts/${draft}/hold`, json({ seconds: 30 }))).status, 409);
+  });
+
+  test('API Key 不能调整自己创建的草稿的撤销窗口', async () => {
+    const headers = { 'content-type': 'application/json', authorization: `Bearer ${await draftKey()}` };
+    const created = await fetch(`${env.base}/api/v1/drafts`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ accountId: env.accounts.work.id, to: ['friend@example.com'], subject: 'agent', body: '正文' }),
+    });
+    assert.equal(created.status, 201, await created.clone().text());
+    const { id } = (await created.json()) as { id: number };
+    const { drafts } = env.schema;
+    await env.db.update(drafts).set({ status: 'queued', sendAt: new Date(Date.now() + 30_000) }).where(eq(drafts.id, id));
+    const before = await sendAt(id);
+    const res = await fetch(`${env.base}/api/v1/drafts/${id}/hold`, { method: 'POST', headers, body: JSON.stringify({ seconds: 1 }) });
+    assert.equal(res.status, 403);
+    assert.equal(await sendAt(id), before);
   });
 
   test('单次暂停有上限', async () => {
