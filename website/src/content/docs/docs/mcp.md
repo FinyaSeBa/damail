@@ -40,7 +40,7 @@ Clients that cannot take an API key, such as ChatGPT, sign in with OAuth — see
 |---|---|---|
 | `read` (always included) | Read mail, threads, attachments, drafts, stats, reports and contacts | `list_accounts` `list_folders` `search_emails` `semantic_search` `get_email` `get_thread` `get_attachment` `get_stats` `list_waiting` `list_subscriptions` `list_contacts` `translate_email` `get_report` `list_reports` `list_drafts` `get_draft` |
 | `organize` | Mark read / starred, dismiss needs-reply, archive, trash, move, follow-up reminders | `mark_emails` `move_emails` `set_needs_reply` `set_follow_up` `clear_follow_up` |
-| `draft` | Write drafts, reply, forward, submit for approval, cancel | `create_draft` `update_draft` `delete_draft` `request_send` `cancel_send` |
+| `draft` | Write drafts, reply, forward, submit for approval, cancel | `create_draft` `update_draft` `delete_draft` `add_attachment` `remove_attachment` `request_send` `cancel_send` |
 | `send` | Send without approval (still with an undo window), unsubscribe | `send_draft` `unsubscribe` |
 | `automation` | View, dry-run, create, update and delete inbox rules; manage the ignore list; list notification channels (without secrets) | `list_rules` `test_rule` `create_rule` `update_rule` `delete_rule` `list_channels` `list_ignored_senders` `ignore_sender` `unignore_sender` |
 
