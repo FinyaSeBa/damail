@@ -3846,6 +3846,9 @@ a.app-logo:focus-visible {
 .app-nav.ant-menu .nav-folder-parent.ant-menu-item-disabled {
   cursor: default;
 }
+.app-nav.ant-menu .nav-folder-off.ant-menu-item {
+  color: var(--ant-color-text-tertiary);
+}
 .app-nav.ant-menu .ant-menu-item-group-title {
   padding-top: 14px;
   padding-bottom: 4px;

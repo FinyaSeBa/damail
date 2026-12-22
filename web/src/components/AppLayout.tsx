@@ -256,6 +256,7 @@ function Shell({ username, userId }: { username: string; userId: number }) {
   const location = useLocation();
   const [params] = useSearchParams();
   const qc = useQueryClient();
+  const { message, modal } = AntApp.useApp();
   const [collapsed, setCollapsed] = useState(loadCollapsed);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [tabletDrawerOpen, setTabletDrawerOpen] = useState(false);
@@ -452,10 +453,10 @@ function Shell({ username, userId }: { username: string; userId: number }) {
             // 侧栏较窄，缩进太大名字会显示不下；层级很深时不再继续缩进
             const indent = Math.min(depth, 4) * 8;
             return {
-              // 没有同步的上级只用来显示层级，不能点开
-              key: f ? `folder:${f.id}` : `folder-parent:${a.id}:${node.key}`,
-              disabled: !f,
-              className: f ? undefined : 'nav-folder-parent',
+              // 上级没有开启同步时点击提示开启；服务器上没有这个文件夹的只用来显示层级，不能点
+              key: f ? `folder:${f.id}` : node.folder ? `folder-off:${node.folder.id}` : `folder-parent:${a.id}:${node.key}`,
+              disabled: !node.folder,
+              className: f ? undefined : node.folder ? 'nav-folder-off' : 'nav-folder-parent',
               icon: (
                 <span className="anticon" style={{ marginInlineStart: indent }}>
                   {(node.folder?.specialUse && FOLDER_ICONS[node.folder.specialUse]) || <FolderOutlined />}
@@ -463,7 +464,7 @@ function Shell({ username, userId }: { username: string; userId: number }) {
               ),
               label: (
                 <Flex justify="space-between" align="center" gap={8}>
-                  <span title={node.name} style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                  <span title={node.folder && !f ? t.layout.mail.folderOff(node.name) : node.name} style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
                     {node.name}
                   </span>
                   {f && folderCount(f.unreadCount, f.localCount, UNREADLESS.includes(f.specialUse ?? ''))}
@@ -668,6 +669,7 @@ function Shell({ username, userId }: { username: string; userId: number }) {
     if (kind === 'view' && value !== 'inbox') next.set('view', value!);
     if (kind === 'account' || kind === 'acc') next.set('account', value!);
     if (kind === 'folder') next.set('folder', value!);
+    if (kind === 'folder-off') return null;
     if (kind === 'cat') {
       next.set('view', 'all');
       next.set('q', categoryQuery(value!));
@@ -684,7 +686,26 @@ function Shell({ username, userId }: { username: string; userId: number }) {
   // 点击时先单独把高亮切过去（普通更新，立即提交），页面随后渲染
   const [pendingKey, setPendingKey] = useState<string | null>(null);
   useEffect(() => setPendingKey(null), [location.key]);
+  const offerFolderSync = (id: string) => {
+    const f = folders.data?.find((x) => String(x.id) === id);
+    if (!f) return;
+    modal.confirm({
+      title: t.layout.mail.folderOffTitle(folderLabel(f)),
+      content: t.layout.mail.folderOffDesc,
+      okText: t.layout.mail.folderOffEnable,
+      onOk: async () => {
+        try {
+          await api(`/api/admin/folders/${f.id}`, { method: 'PATCH', body: { syncEnabled: true } });
+          await qc.invalidateQueries({ queryKey: ['folders'] });
+          navigate(`/mail?folder=${f.id}`);
+        } catch (e) {
+          message.error((e as Error).message);
+        }
+      },
+    });
+  };
   const onClick: MenuProps['onClick'] = ({ key }) => {
+    if (key.startsWith('folder-off:')) return offerFolderSync(key.slice('folder-off:'.length));
     const url = urlOf(key);
     if (!url) return;
     if (key !== selectedKey) setPendingKey(key);
@@ -762,7 +783,6 @@ function Shell({ username, userId }: { username: string; userId: number }) {
 
   const componentSize = useComponentSize();
   const radiusScale = RADIUS[useRadius()].scale;
-  const { message } = AntApp.useApp();
   useUpdateNotice();
   // 先把登录状态改成未登录，界面立即切到登录页；再清掉其余缓存的数据。
   // 不能直接 qc.clear()：登录状态的查询也会被删掉，页面收不到变化，看起来点了没反应
