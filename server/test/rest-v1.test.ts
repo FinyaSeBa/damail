@@ -54,7 +54,10 @@ before(async () => {
   singles = await db.insert(schema.messages).values([4, 4, 3].map((n, i) => ({
     subject: `paging ${i}`, accountId: accounts.work.id, folderId: allMail.id, threadId: `single-${i}`, uid: i + 3, date: day(n),
   }))).returning();
-  await db.insert(schema.messageSecurity).values({ messageId: copies[2].id, verdict: 'dangerous', score: 90, signals: [], version: 'test' });
+  // 版本要和当前规则一致，否则保存安全设置触发的后台补算会把它当成过期结果重算成 safe
+  const { currentRules } = await import('../src/services/security.js');
+  const { fingerprint } = await currentRules();
+  await db.insert(schema.messageSecurity).values({ messageId: copies[2].id, verdict: 'dangerous', score: 90, signals: [], version: fingerprint });
   await db.insert(schema.messageInsights).values({
     messageId: copies[0].id, category: 'work', priority: 'high', summary: '', model: 'test',
     extracted: { codes: [], amounts: [], dueDate: null, trackingNumbers: [], actionItems: [] },
@@ -144,9 +147,13 @@ test('an AI phishing verdict on a copy raises the risk of the whole group', asyn
     extracted: { codes: [], amounts: [], dueDate: null, trackingNumbers: [], actionItems: [] },
     phishing: { verdict: 'dangerous', score: 90, reasons: [] },
   });
-  const { saveSecuritySettings } = await import('../src/services/security.js');
+  const { backfillSecurity, saveSecuritySettings } = await import('../src/services/security.js');
   await saveSecuritySettings({ mode: 'ai' });
-  t.after(() => saveSecuritySettings({ mode: 'rules' }));
+  // 保存设置会在后台补算安全检测，等它跑完，别影响后面的测试
+  t.after(async () => {
+    await saveSecuritySettings({ mode: 'rules' });
+    await backfillSecurity();
+  });
   const { items } = await get('/messages?q=subject:aiverdict&dedupe=1');
   assert.deepEqual(items.map((m: { id: number; risk?: string }) => [m.id, m.risk]), [[rows[0].id, 'dangerous']]);
 });
