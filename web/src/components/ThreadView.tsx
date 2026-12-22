@@ -10,6 +10,8 @@ import {
   PaperClipOutlined,
   RollbackOutlined,
   ShareAltOutlined,
+  SortAscendingOutlined,
+  SortDescendingOutlined,
   StarFilled,
   StarOutlined,
   TeamOutlined,
@@ -35,6 +37,7 @@ import { t } from '../i18n';
 import { folderLabel, formatAddress, formatSize, fromNow, fullDate, shortDate } from '../lib/format';
 import { FileIcon } from '../lib/fileIcon';
 import { cacheResolvedThread, readerKey } from '../lib/readerCache';
+import { orderMessages, readThreadOrder, writeThreadOrder, type ThreadOrder } from '../lib/threadOrder';
 import { useFolders } from '../hooks/data';
 import { AddressPopover, PlaceLink } from './AddressPopover';
 import { SenderAvatar } from './SenderAvatar';
@@ -327,6 +330,12 @@ export function ThreadView({
   });
   const [expanded, setExpanded] = useState<Set<number>>(new Set());
   const [acting, setActing] = useState<string | null>(null);
+  const [order, setOrder] = useState<ThreadOrder>(readThreadOrder);
+  const toggleOrder = () => {
+    const next: ThreadOrder = order === 'desc' ? 'asc' : 'desc';
+    setOrder(next);
+    writeThreadOrder(next);
+  };
   // 邮件头部的右键菜单（正文保留浏览器自己的菜单，方便复制文字）
   const [msgMenu, setMsgMenu] = useState<MessageMenuTarget | null>(null);
   const closeMsgMenu = useCallback(() => setMsgMenu(null), []);
@@ -423,6 +432,7 @@ export function ThreadView({
   }
 
   const { messages, subject } = query.data;
+  const ordered = orderMessages(messages, order);
   const last = messages[messages.length - 1]!;
   const starred = messages.some((m) => m.flagged) || (merged && !!query.data?.copiesFlagged);
   const inboxIds = messages.filter(isInbox).map((m) => m.id);
@@ -466,6 +476,16 @@ export function ThreadView({
               {t.reader.messageCount(messages.length)}
             </Typography.Text>
           )}
+          {messages.length > 1 && (
+            <Tooltip title={order === 'desc' ? t.reader.orderDesc : t.reader.orderAsc}>
+              <Button
+                type="text"
+                aria-label={order === 'desc' ? t.reader.orderDesc : t.reader.orderAsc}
+                icon={order === 'desc' ? <SortDescendingOutlined /> : <SortAscendingOutlined />}
+                onClick={toggleOrder}
+              />
+            </Tooltip>
+          )}
           {junkIds.length > 0 && (
             <Tooltip title={t.reader.moveToInbox}>
               <Button type="text" icon={<InboxOutlined />} loading={acting === 'inbox'} onClick={() => act('inbox', junkIds, t.reader.movedToInbox)} />
@@ -502,7 +522,7 @@ export function ThreadView({
         </Flex>
       </Flex>
       <div style={{ padding: onBack ? '4px 8px 16px' : '8px 20px 24px', maxWidth: 960, margin: '0 auto' }}>
-        {messages.map((m) => (
+        {ordered.map((m) => (
           <MessageCard
             key={m.id}
             message={m}
