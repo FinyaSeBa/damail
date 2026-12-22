@@ -125,6 +125,8 @@ const expected = 'sha256=' + crypto.createHmac('sha256', SECRET).update(rawBody)
 if (!crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(req.headers['x-damail-signature']))) reject();
 ```
 
+For mail events (new mail, important mail, verification codes and rule matches), `data` contains `messageId`, `threadId`, `accountId`, `mailbox` (the address that received the message), `from`, `subject` and `date`. Analyzed mail also has `category`, `priority`, `summary`, `needsReply` and `extracted`. With several mailboxes connected, use `mailbox` to tell which one received the message.
+
 See [Notification channels](/docs/automation/notifications/#events) for the events.
 
 ## Web Push

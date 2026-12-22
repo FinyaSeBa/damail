@@ -13,6 +13,7 @@ description: 搜索框支持的条件
 | `account:` | `account:gmail` | 邮箱地址、名称或服务商 |
 | `folder:` | `folder:sent` | `inbox` `sent` `archive` `junk` `trash` 或文件夹名称 |
 | `is:` | `is:unread` | `unread` `read` `starred` `answered` |
+| `is:risky` | `-is:risky` | 可疑或危险的邮件，也可以用 `is:suspicious` `is:dangerous`，见[钓鱼邮件检测](/zh/docs/phishing/) |
 | `has:attachment` | | 带附件 |
 | `after:` / `before:` | `after:2026-10-01` `after:7d` | 日期范围，`before` 不含当天。也可以写相对日期：`today` `yesterday` `7d`（含今天在内的最近 7 天）`2w` `3m` `1y` |
 | `label:` | `label:客户` | 标签 |

@@ -49,6 +49,16 @@ ChatGPT 等不方便填 Key 的客户端用 OAuth 登录授权，见 [ChatGPT �
 - Key 只能修改自己创建的草稿；审批（批准 / 拒绝）只能在网页上操作
 - 模型配置和通知渠道的配置含密钥，只能在网页上管理
 
+## 给草稿添加附件
+
+先用 `create_draft` 建好草稿，再用 `add_attachment` 逐个添加，每次一个文件。内容来源三选一：
+
+- **已有邮件里的附件**：传 `message_id` 和 `attachment_index`，不用先读出内容
+- **文本文件**（CSV、Markdown 等）：传 `text` 和 `filename`
+- **其他文件**（PDF、图片等）：传 `content_base64` 和 `filename`
+
+单次请求不能超过 16 MB，用 Base64 传文件时约合 11 MB；复制已有邮件的附件不受这个限制。一封草稿的附件总大小由 `MAX_ATTACHMENT_MB` 控制（默认 25 MB）。
+
 ## AI 预算用尽后
 
 如果 `semantic_search` 或 `translate_email` 返回 `ai_budget_exceeded`，请先告知用户本次操作可能产生额外费用。只有用户明确同意后，才能在本次工具调用中加入 `confirm_budget: true` 重试。后续调用需要重新确认。读取已有译文无需确认，使用 `force: true` 重新翻译时仍需确认。

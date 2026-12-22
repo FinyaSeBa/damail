@@ -125,6 +125,8 @@ const expected = 'sha256=' + crypto.createHmac('sha256', SECRET).update(rawBody)
 if (!crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(req.headers['x-damail-signature']))) reject();
 ```
 
+邮件类事件（新邮件、重要邮件、验证码和规则命中）的 `data` 包含 `messageId`、`threadId`、`accountId`、`mailbox`（收到这封邮件的邮箱地址）、`from`、`subject` 和 `date`；分析过的邮件还有 `category`、`priority`、`summary`、`needsReply` 和 `extracted`。接了多个邮箱时，用 `mailbox` 区分是哪个邮箱收到的。
+
 事件列表见[通知渠道](/zh/docs/automation/notifications/#可订阅的事件)。
 
 ## Web Push
