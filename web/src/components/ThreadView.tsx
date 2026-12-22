@@ -36,8 +36,9 @@ import {
 import { t } from '../i18n';
 import { folderLabel, formatAddress, formatSize, fromNow, fullDate, shortDate } from '../lib/format';
 import { FileIcon } from '../lib/fileIcon';
+import { createPref } from '../lib/pref';
 import { cacheResolvedThread, readerKey } from '../lib/readerCache';
-import { orderMessages, readThreadOrder, writeThreadOrder, type ThreadOrder } from '../lib/threadOrder';
+import { orderMessages, type ThreadOrder } from '../lib/threadOrder';
 import { useFolders } from '../hooks/data';
 import { AddressPopover, PlaceLink } from './AddressPopover';
 import { SenderAvatar } from './SenderAvatar';
@@ -294,6 +295,9 @@ function ThreadDrafts({ threadId, messageId }: { threadId: string; messageId?: n
   );
 }
 
+/** 会话内邮件的展示顺序，对所有会话生效 */
+const orderPref = createPref<ThreadOrder>('damail.threadOrder', ['asc', 'desc'], 'desc');
+
 /** 阅读区的整会话操作，在全部邮箱视图里同样作用到其他邮箱里同一封邮件的会话 */
 const COPY_ACTIONS = new Set<BatchAction>(['read', 'unread', 'star', 'unstar', 'archive', 'inbox', 'trash', 'delete']);
 
@@ -330,12 +334,7 @@ export function ThreadView({
   });
   const [expanded, setExpanded] = useState<Set<number>>(new Set());
   const [acting, setActing] = useState<string | null>(null);
-  const [order, setOrder] = useState<ThreadOrder>(readThreadOrder);
-  const toggleOrder = () => {
-    const next: ThreadOrder = order === 'desc' ? 'asc' : 'desc';
-    setOrder(next);
-    writeThreadOrder(next);
-  };
+  const order = orderPref.use();
   // 邮件头部的右键菜单（正文保留浏览器自己的菜单，方便复制文字）
   const [msgMenu, setMsgMenu] = useState<MessageMenuTarget | null>(null);
   const closeMsgMenu = useCallback(() => setMsgMenu(null), []);
@@ -433,6 +432,11 @@ export function ThreadView({
 
   const { messages, subject } = query.data;
   const ordered = orderMessages(messages, order);
+  // 点击后切换到的顺序
+  const orderLabel = order === 'desc' ? t.reader.showOldestFirst : t.reader.showNewestFirst;
+  // 草稿和待审批邮件始终紧挨最新一封
+  const draftsFirst = messages.length > 1 && order === 'desc';
+  const drafts = <ThreadDrafts threadId={query.data.threadId} messageId={messageId} />;
   const last = messages[messages.length - 1]!;
   const starred = messages.some((m) => m.flagged) || (merged && !!query.data?.copiesFlagged);
   const inboxIds = messages.filter(isInbox).map((m) => m.id);
@@ -477,12 +481,12 @@ export function ThreadView({
             </Typography.Text>
           )}
           {messages.length > 1 && (
-            <Tooltip title={order === 'desc' ? t.reader.orderDesc : t.reader.orderAsc}>
+            <Tooltip title={orderLabel}>
               <Button
                 type="text"
-                aria-label={order === 'desc' ? t.reader.orderDesc : t.reader.orderAsc}
+                aria-label={orderLabel}
                 icon={order === 'desc' ? <SortDescendingOutlined /> : <SortAscendingOutlined />}
-                onClick={toggleOrder}
+                onClick={() => orderPref.set(order === 'desc' ? 'asc' : 'desc')}
               />
             </Tooltip>
           )}
@@ -522,6 +526,7 @@ export function ThreadView({
         </Flex>
       </Flex>
       <div style={{ padding: onBack ? '4px 8px 16px' : '8px 20px 24px', maxWidth: 960, margin: '0 auto' }}>
+        {draftsFirst && drafts}
         {ordered.map((m) => (
           <MessageCard
             key={m.id}
@@ -544,7 +549,7 @@ export function ThreadView({
             }
           />
         ))}
-        <ThreadDrafts threadId={query.data.threadId} messageId={messageId} />
+        {!draftsFirst && drafts}
       </div>
       <MessageContextMenu
         target={msgMenu}
