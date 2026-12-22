@@ -41,7 +41,7 @@ async function imap(t: TestContext) {
       uid, source: Buffer.from(source()), flags: new Set<string>(),
     })),
   };
-  const sync = async (w = worker) => w['syncFolder'](client as unknown as ImapFlow, await folder(), false);
+  const sync = async (w = worker, reconcile = false) => w['syncFolder'](client as unknown as ImapFlow, await folder(), reconcile);
   return { events, mailbox, client, folder, sync, worker };
 }
 
@@ -104,6 +104,42 @@ test('IMAP 搜索被拒或回溯中断不推进游标，续传和扩大同步范
   assert.equal((await folder()).lastUid, 8);
   assert.deepEqual(events.map(e => e.inbox), [undefined, undefined]);
   assert.equal((await jobs()).length, 0);
+});
+
+test('IMAP 删除检测的搜索被拒时保留本地邮件，搜索成功后才按结果删除', async (t) => {
+  const { mailbox, client, folder, sync, worker } = await imap(t);
+  const { messages } = env.schema;
+  const localUids = async () => {
+    const rows = await env.db.query.messages.findMany({ where: eq(messages.folderId, (await folder()).id) });
+    return rows.map(m => m.uid).sort((a, b) => a - b);
+  };
+  mailbox.exists = 3;
+  client.search = async () => [1, 2, 3];
+  await sync();
+  assert.deepEqual(await localUids(), [1, 2, 3]);
+
+  // 增量搜索正常返回，只有删除检测的搜索被服务器拒绝（NO / BAD 时 imapflow 返回 false）
+  let refused = 0;
+  client.search = async (query) => {
+    if ((query as { uid: string }).uid !== '1:*') return [];
+    refused++;
+    return false;
+  };
+  await sync(worker, true);
+  assert.equal(refused, 1);
+  assert.deepEqual(await localUids(), [1, 2, 3]);
+  assert.equal((await folder()).lastUid, 3);
+
+  client.search = async (query) => (query as { uid: string }).uid === '1:*' ? [1, 3] : [];
+  mailbox.exists = 2;
+  await sync(worker, true);
+  assert.deepEqual(await localUids(), [1, 3]);
+
+  // 搜索成功但结果为空，说明文件夹确实被清空
+  client.search = async () => [];
+  mailbox.exists = 0;
+  await sync(worker, true);
+  assert.deepEqual(await localUids(), []);
 });
 
 test('IMAP 混合批次只提醒近期未读邮件，已读邮件仍参与自动化', async (t) => {
