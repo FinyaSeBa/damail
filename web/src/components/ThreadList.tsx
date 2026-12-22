@@ -32,6 +32,7 @@ import { useIsCoarsePointer, useIsCompact, useIsMobile } from '../hooks/viewport
 import { formatSendAt } from '../lib/format';
 import { mailRowId, type MailRow } from '../lib/mailLayout';
 import { SUBMENU_PLACEMENTS } from '../lib/submenuPlacements';
+import { olderMailOnly } from '../lib/syncRange';
 import { threadAccounts } from '../lib/threadAccounts';
 import { createThreadLongPress } from '../lib/threadLongPress';
 import { useCompose } from './Compose';
@@ -144,6 +145,12 @@ export function ThreadList({ layout, view, accountId, folderId, inTrash, inJunk,
       setSyncRequesting(false);
     }
   };
+
+  // 邮箱视图显示的是收件箱
+  const emptyFolder = folders.data?.find((f) =>
+    folderId ? String(f.id) === folderId : String(f.accountId) === accountId && (f.specialUse === '\\Inbox' || f.path.toUpperCase() === 'INBOX'),
+  );
+  const olderOnly = q ? 0 : olderMailOnly(emptyFolder, targetAccount);
 
   const filterable = canFilterUnread(view, accountId, folderId, q) && Boolean(onUnreadOnly);
   const unread = filterable && Boolean(unreadOnly);
@@ -713,15 +720,27 @@ export function ThreadList({ layout, view, accountId, folderId, inTrash, inJunk,
                       {t.threads.waitingHelp}
                     </Typography.Paragraph>
                   </>
+                ) : olderOnly > 0 && targetAccount ? (
+                  <>
+                    {t.threads.empty}
+                    <Typography.Paragraph type="secondary" style={{ fontSize: 12, maxWidth: 320, margin: '8px auto 0' }}>
+                      {t.threads.olderOnly(olderOnly, targetAccount.syncSinceDays)}
+                    </Typography.Paragraph>
+                  </>
                 ) : (
                   t.threads.empty
                 )
               }
             >
               {!unread && canSync && (
-                <Button icon={<SyncOutlined spin={syncing} />} disabled={syncRequesting} onClick={() => void triggerSync()}>
-                  {syncTitle}
-                </Button>
+                <Flex justify="center" gap={8} wrap>
+                  <Button icon={<SyncOutlined spin={syncing} />} disabled={syncRequesting} onClick={() => void triggerSync()}>
+                    {syncTitle}
+                  </Button>
+                  {olderOnly > 0 && targetAccount && (
+                    <Button onClick={() => navigate(`/settings/accounts?history=${targetAccount.id}`)}>{t.threads.adjustRange}</Button>
+                  )}
+                </Flex>
               )}
             </Empty>
           </Flex>

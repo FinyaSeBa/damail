@@ -167,7 +167,18 @@ function HistoryRange({ value = 90, onChange }: { value?: number; onChange?: (da
   );
 }
 
-export function AccountForm({ open, account, onClose }: { open: boolean; account: Account | null; onClose: () => void }) {
+export function AccountForm({
+  open,
+  account,
+  showHistory = false,
+  onClose,
+}: {
+  open: boolean;
+  account: Account | null;
+  /** 打开时展开高级设置，并滚动到历史同步范围 */
+  showHistory?: boolean;
+  onClose: () => void;
+}) {
   const { message } = App.useApp();
   const qc = useQueryClient();
   const isMobile = useIsMobile();
@@ -196,7 +207,7 @@ export function AccountForm({ open, account, onClose }: { open: boolean; account
     if (!open) return;
     setResult(null);
     setMode('direct');
-    setAdvanced(false);
+    setAdvanced(showHistory);
     autoFilled.current = '';
     form.resetFields();
     if (account)
@@ -209,7 +220,9 @@ export function AccountForm({ open, account, onClose }: { open: boolean; account
         smtpSecure: account.smtpSecure ?? undefined,
         pollIntervalSec: account.pollIntervalSec ?? 0,
       });
-  }, [open, account, form]);
+  }, [open, account, showHistory, form]);
+
+  const historyRef = useRef<HTMLDivElement>(null);
 
   const applyProvider = (id: string) => {
     const p = providers.data?.find((x) => x.id === id);
@@ -294,6 +307,8 @@ export function AccountForm({ open, account, onClose }: { open: boolean; account
 
   return (
     <Modal
+      // 打开动画结束后元素才可见，这时再滚动
+      afterOpenChange={(opened) => opened && showHistory && historyRef.current?.scrollIntoView({ block: 'center' })}
       open={open}
       title={account ? t.accountForm.editTitle(account.email) : t.accountForm.addTitle}
       onCancel={onClose}
@@ -549,7 +564,7 @@ export function AccountForm({ open, account, onClose }: { open: boolean; account
                 </Form.Item>
               </Flex>
             </Form.Item>
-            <div className="form-row">
+            <div className="form-row" ref={historyRef}>
               <Form.Item name="syncSinceDays" label={t.accountForm.firstSync} tooltip={tip(t.accountForm.firstSyncTip)}>
                 <HistoryRange />
               </Form.Item>

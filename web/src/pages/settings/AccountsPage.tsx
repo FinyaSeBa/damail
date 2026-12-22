@@ -8,9 +8,11 @@ import { useSearchParams } from 'react-router';
 import { api, type Account, type AccountSummary, type Folder } from '../../api';
 import { useAccounts, useFolders } from '../../hooks/data';
 import { useIsMobile } from '../../hooks/viewport';
-import { folderLabel, fromNow, sortFolders } from '../../lib/format';
+import { folderTree, fromNow } from '../../lib/format';
+import { isAggregateFolder, isSystemFolder, type FolderNode } from '../../lib/folderTree';
 import { AccountForm, minutes, useSyncDefaults } from './AccountForm';
 import { oauthProviderOf, startOAuth, useOAuthChannel } from './OAuth';
+import { FolderIcon } from '../../components/FolderIcon';
 import { TableFill } from '../../components/TableFill';
 import { t } from '../../i18n';
 import { Tooltip } from '../../components/Tooltip';
@@ -26,12 +28,34 @@ const STATUS_COLOR: Record<AccountSummary['status'], string> = {
 // 窄列的表头不折行
 const noWrap = () => ({ style: { whiteSpace: 'nowrap' as const } });
 
+type FolderRow = Omit<FolderNode<Folder>, 'children'> & { children?: FolderRow[]; heading?: boolean };
+
+// 没有下级的不能带空的 children，否则 Table 会显示展开按钮
+const folderRows = (nodes: FolderNode<Folder>[]): FolderRow[] =>
+  nodes.map(({ children, ...n }) => (children.length ? { ...n, children: folderRows(children) } : n));
+
+// 邮箱自带的和用户自己建的分成两组，每组前面加一行标题。下级文件夹跟着上级走，不拆开
+const groupedFolderRows = (list: Folder[]): FolderRow[] => {
+  const tree = folderTree(list);
+  const isSystem = (n: FolderNode<Folder>) => !!n.folder && isSystemFolder(n.folder);
+  const group = (key: string, name: string, nodes: FolderNode<Folder>[]): FolderRow[] =>
+    nodes.length ? [{ key: `heading:${key}`, name, folder: null, heading: true }, ...folderRows(nodes)] : [];
+  return [
+    ...group('system', t.accounts.systemFolders, tree.filter(isSystem)),
+    ...group('custom', t.accounts.customFolders, tree.filter((n) => !isSystem(n))),
+  ];
+};
+
+// 标题行占满整行
+const headingSpan = (span: number) => (row: FolderRow) => (row.heading ? { colSpan: span } : {});
+
 function FoldersDrawer({ account, onClose }: { account: Account | null; onClose: () => void }) {
   const { message } = App.useApp();
   const qc = useQueryClient();
   const isMobile = useIsMobile();
   const folders = useFolders();
-  const list = sortFolders((folders.data ?? []).filter((f) => f.accountId === account?.id));
+  const [enabling, setEnabling] = useState(false);
+  const list = (folders.data ?? []).filter((f) => f.accountId === account?.id);
 
   const toggle = async (f: Folder, syncEnabled: boolean) => {
     try {
@@ -42,23 +66,73 @@ function FoldersDrawer({ account, onClose }: { account: Account | null; onClose:
     }
   };
 
+  const enableAll = async () => {
+    setEnabling(true);
+    try {
+      const { enabled } = await api<{ enabled: number }>(`/api/admin/accounts/${account!.id}/folders/enable-all`, { method: 'POST' });
+      message.success(t.accounts.enabledCount(enabled));
+      await qc.invalidateQueries({ queryKey: ['folders'] });
+    } catch (e) {
+      message.error((e as Error).message);
+    } finally {
+      setEnabling(false);
+    }
+  };
+
   return (
-    <Drawer open={!!account} onClose={onClose} title={t.accounts.foldersTitle(account?.email ?? '')} size={isMobile ? '100%' : 480}>
+    <Drawer
+      open={!!account}
+      onClose={onClose}
+      title={t.accounts.foldersTitle(account?.email ?? '')}
+      size={isMobile ? '100%' : 480}
+      extra={
+        <Popconfirm
+          title={t.accounts.enableAllTitle}
+          description={<div style={{ maxWidth: 280 }}>{t.accounts.enableAllDesc}</div>}
+          placement="bottomRight"
+          onConfirm={enableAll}
+        >
+          <Button size="small" loading={enabling} disabled={!list.some((f) => !f.syncEnabled && !isAggregateFolder(f))}>
+            {t.accounts.enableAll}
+          </Button>
+        </Popconfirm>
+      }
+    >
       <Typography.Paragraph type="secondary">{t.accounts.foldersHint}</Typography.Paragraph>
-      <Table<Folder>
-        rowKey="id"
+      <Table<FolderRow>
+        // 默认展开只在首次渲染时生效，换邮箱要重新挂载
+        key={account?.id}
+        rowKey="key"
         bordered
         size="small"
         pagination={false}
         scroll={{ x: 320 }}
-        dataSource={list}
+        dataSource={groupedFolderRows(list)}
+        rowClassName={(row) => (row.heading ? 'folder-heading-row' : '')}
+        expandable={{ defaultExpandAllRows: true }}
         columns={[
-          { title: t.accounts.folder, render: (_, f) => folderLabel(f), ellipsis: true },
-          { title: t.accounts.messageCount, dataIndex: 'totalCount', width: 80 },
+          {
+            title: t.accounts.folder,
+            ellipsis: true,
+            onCell: headingSpan(3),
+            render: (_, row) =>
+              row.heading ? (
+                row.name
+              ) : (
+                <span title={row.name}>
+                  <span className="folder-row-icon">
+                    <FolderIcon folder={row.folder} />
+                  </span>
+                  {row.name}
+                </span>
+              ),
+          },
+          { title: t.accounts.messageCount, onCell: headingSpan(0), render: (_, { folder: f }) => f?.totalCount, width: 80 },
           {
             title: t.accounts.sync,
             width: 70,
-            render: (_, f) => <Switch size="small" checked={f.syncEnabled} onChange={(v) => toggle(f, v)} />,
+            onCell: headingSpan(0),
+            render: (_, { folder: f }) => f && <Switch size="small" checked={f.syncEnabled} onChange={(v) => toggle(f, v)} />,
           },
         ]}
       />
@@ -76,6 +150,7 @@ export function AccountsPage() {
   const defaultPoll = useSyncDefaults().data?.pollIntervalSec;
   const [editing, setEditing] = useState<Account | null>(null);
   const [formOpen, setFormOpen] = useState(false);
+  const [showHistory, setShowHistory] = useState(false);
   const [foldersOf, setFoldersOf] = useState<Account | null>(null);
   const [signatureOf, setSignatureOf] = useState<Account | null>(null);
 
@@ -85,6 +160,7 @@ export function AccountsPage() {
       if (!r.ok) return void message.error(t.accounts.authFailed(r.error));
       message.success(t.accounts.connected(r.email));
       setFormOpen(false);
+      setShowHistory(false);
       void qc.invalidateQueries({ queryKey: ['accounts'] });
       void qc.invalidateQueries({ queryKey: ['admin-accounts'] });
     },
@@ -96,7 +172,18 @@ export function AccountsPage() {
       setFormOpen(true);
       setParams({}, { replace: true });
     }
-  }, [params, setParams]);
+    // 从空文件夹的提示过来：打开该邮箱的编辑窗口，定位到历史同步范围
+    const history = params.get('history');
+    if (history && accounts.data) {
+      const account = accounts.data.find((a) => String(a.id) === history);
+      if (account) {
+        setEditing(account);
+        setShowHistory(true);
+        setFormOpen(true);
+      }
+      setParams({}, { replace: true });
+    }
+  }, [params, setParams, accounts.data]);
 
   // 状态以 /v1/accounts 为准（SSE 会刷新它）
   const statusOf = (id: number) => summaries.data?.find((s) => s.id === id);
@@ -409,7 +496,15 @@ export function AccountsPage() {
           )}
         </TableFill>
       )}
-      <AccountForm open={formOpen} account={editing} onClose={() => setFormOpen(false)} />
+      <AccountForm
+        open={formOpen}
+        account={editing}
+        showHistory={showHistory}
+        onClose={() => {
+          setFormOpen(false);
+          setShowHistory(false);
+        }}
+      />
       <FoldersDrawer account={foldersOf} onClose={() => setFoldersOf(null)} />
       <SignatureModal account={signatureOf} open={!!signatureOf} onClose={() => setSignatureOf(null)} />
     </div>

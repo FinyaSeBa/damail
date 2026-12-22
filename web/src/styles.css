@@ -3843,6 +3843,25 @@ a.app-logo:focus-visible {
 .app-nav.ant-menu .ant-menu-item-selected .ant-menu-item-icon {
   color: var(--ant-color-primary);
 }
+.app-nav.ant-menu .nav-folder-parent.ant-menu-item-disabled {
+  cursor: default;
+}
+.folder-heading-row > td.ant-table-cell {
+  background: var(--ant-color-fill-quaternary);
+  color: var(--ant-color-text-secondary);
+  font-size: 12px;
+}
+.folder-heading-row .ant-table-row-indent,
+.folder-heading-row .ant-table-row-expand-icon {
+  display: none;
+}
+.folder-row-icon {
+  margin-inline-end: 8px;
+  color: var(--ant-color-text-secondary);
+}
+.app-nav.ant-menu .nav-folder-off.ant-menu-item {
+  color: var(--ant-color-text-tertiary);
+}
 .app-nav.ant-menu .ant-menu-item-group-title {
   padding-top: 14px;
   padding-bottom: 4px;

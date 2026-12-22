@@ -17,9 +17,9 @@ Add mailboxes under **Settings → Accounts**. Pick a provider and the IMAP / SM
 | Tencent / Alibaba / NetEase company mail | Password or client password | Depends on your organization’s policy |
 | Anything else | Password | Choose “Other IMAP” and enter the servers and ports |
 
-New mailboxes sync Inbox, Sent, Drafts, Junk and Trash by default; enable other folders under the mailbox’s **Folders**. The first sync backfills a number of days of history, newest first, and resumes if interrupted.
+New mailboxes sync Inbox, Sent, Drafts, Junk and Trash by default; enable other folders one by one under the mailbox’s **Synced folders**, or use **Turn on all** (aggregate folders such as Gmail’s All Mail are skipped to avoid duplicates). The list separates system folders from the ones you created. Folders follow the hierarchy on the server; a parent folder that is not synced appears greyed out in the sidebar, and clicking it lets you turn on sync. The first sync backfills a number of days of history, newest first, and resumes if interrupted.
 
-Select **Sync all historical mail** in the mailbox's advanced settings to remove the date cutoff (`syncSinceDays: 0` in the admin API). Widening an existing mailbox's range backfills older mail while preserving existing messages, flags and analysis. Backfills do not trigger new-mail rules or notifications. Narrowing the range does not delete local mail.
+Select **Sync all historical mail** in the mailbox's advanced settings to remove the date cutoff (`syncSinceDays: 0` in the admin API). Widening an existing mailbox's range backfills older mail while preserving existing messages, flags and analysis. Backfills do not trigger new-mail rules or notifications. Narrowing the range does not delete local mail. When a folder holds only mail older than the range, the empty list says how many emails were not downloaded and links to the setting.
 
 If your server cannot reach a provider directly (for example Gmail from mainland China), add an HTTP or SOCKS proxy under **Settings → Proxies** and select it in the mailbox settings. See [Proxies](/docs/proxies/).
 
@@ -66,5 +66,6 @@ Click **Save** to use this order on every device where you sign in. New accounts
 
 - Inboxes use IMAP IDLE, so new mail arrives within a second; junk is checked every minute (verification codes often land there); other folders are polled
 - Read, starred and deleted states sync back from the server, and changes in DaMail (read, starred, archive, delete, move) are written to the server
+- Archiving in a Gmail account works as it does in Gmail: mail leaves the inbox and stays in All Mail. All Mail is not synced by default, so archived mail no longer appears in DaMail unless you turn on sync for it
 - Delete only moves mail to Trash; nothing is permanently deleted
 - Connections reconnect automatically with exponential backoff

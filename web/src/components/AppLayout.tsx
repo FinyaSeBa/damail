@@ -7,9 +7,6 @@ import {
   BellOutlined,
   ContactsOutlined,
   ControlOutlined,
-  ContainerOutlined,
-  DeleteOutlined,
-  FolderOutlined,
   GlobalOutlined,
   WarningOutlined,
   FireOutlined,
@@ -68,7 +65,8 @@ import { useAccounts, useCategories, useDraftList, useFolders, useLabels, useLiv
 import { useNewRelease } from '../hooks/updates';
 import { useViewport } from '../hooks/viewport';
 import { DRAFT_TABS, defaultDraftTab } from '../pages/OutboxPage';
-import { accountIconDomain, colorFor, folderLabel, sortFolders } from '../lib/format';
+import { accountIconDomain, colorFor, folderLabel, folderTree } from '../lib/format';
+import { flattenFolderTree } from '../lib/folderTree';
 import { defaultSenderId } from '../lib/accountOrder';
 import { categoryOfQuery, categoryQuery, labelOfQuery, labelQuery } from '../lib/search';
 import { CATEGORY_META } from './Insight';
@@ -77,6 +75,7 @@ import { AccountSettingsModal } from './AccountSettings';
 import { AccountOrderButton } from './AccountOrderButton';
 import { ASSISTANT_EXPANDED_KEY, Assistant, preloadAssistant, readAssistantPref, writeAssistantPref } from './Assistant';
 import { ComposeProvider, useCompose } from './Compose';
+import { FolderIcon } from './FolderIcon';
 import { NavContextMenu, type NavMenuTarget } from './NavContextMenu';
 import { SenderAvatar } from './SenderAvatar';
 import { CHANGELOG_PATH, useUpdateNotice } from './UpdateNotice';
@@ -161,17 +160,6 @@ function NavCount({ n, level = 'total' }: { n: number; level?: CountLevel }) {
 // 这些文件夹的未读没意义，垃圾邮件也不该用红点吸引注意，只显示总封数
 const UNREADLESS = ['\\Sent', '\\Drafts', '\\Junk', '\\Trash'];
 
-const FOLDER_ICONS: Record<string, ReactNode> = {
-  '\\Inbox': <InboxOutlined className="inbox-icon" />,
-  '\\Sent': <SendOutlined />,
-  '\\Drafts': <FileTextOutlined />,
-  '\\Archive': <ContainerOutlined />,
-  '\\All': <MailOutlined />,
-  '\\Flagged': <StarOutlined />,
-  '\\Junk': <WarningOutlined />,
-  '\\Trash': <DeleteOutlined />,
-};
-
 const DRAFT_ICONS: Record<(typeof DRAFT_TABS)[number]['key'], ReactNode> = {
   pending: <AuditOutlined />,
   drafts: <FileTextOutlined />,
@@ -255,6 +243,7 @@ function Shell({ username, userId }: { username: string; userId: number }) {
   const location = useLocation();
   const [params] = useSearchParams();
   const qc = useQueryClient();
+  const { message, modal } = AntApp.useApp();
   const [collapsed, setCollapsed] = useState(loadCollapsed);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [tabletDrawerOpen, setTabletDrawerOpen] = useState(false);
@@ -408,8 +397,9 @@ function Shell({ username, userId }: { username: string; userId: number }) {
       ) : null;
     const isInboxFolder = (f: Folder) => f.specialUse === '\\Inbox' || f.path.toUpperCase() === 'INBOX';
     const accountItems = (accounts.data ?? []).map((a) => {
-      const syncedFolders = sortFolders((folders.data ?? []).filter((f) => f.accountId === a.id && f.syncEnabled));
-      const inboxTotal = syncedFolders.filter(isInboxFolder).reduce((n, f) => n + f.localCount, 0);
+      const own = (folders.data ?? []).filter((f) => f.accountId === a.id);
+      const inboxTotal = own.filter((f) => f.syncEnabled && isInboxFolder(f)).reduce((n, f) => n + f.localCount, 0);
+      const rows = flattenFolderTree(folderTree(own), (f) => f.syncEnabled).filter(({ node }) => !node.folder || !isInboxFolder(node.folder));
       return {
         key: `acc:${a.id}`,
         icon: (
@@ -445,18 +435,30 @@ function Shell({ username, userId }: { username: string; userId: number }) {
               </Flex>
             ),
           },
-          ...syncedFolders
-            .filter((f) => !isInboxFolder(f))
-            .map((f) => ({
-              key: `folder:${f.id}`,
-              icon: (f.specialUse && FOLDER_ICONS[f.specialUse]) || <FolderOutlined />,
+          ...rows.map(({ node, depth }) => {
+            const f = node.folder?.syncEnabled ? node.folder : null;
+            // 侧栏较窄，缩进太大名字会显示不下；层级很深时不再继续缩进
+            const indent = Math.min(depth, 4) * 8;
+            return {
+              // 上级没有开启同步时点击提示开启；服务器上没有这个文件夹的只用来显示层级，不能点
+              key: f ? `folder:${f.id}` : node.folder ? `folder-off:${node.folder.id}` : `folder-parent:${a.id}:${node.key}`,
+              disabled: !node.folder,
+              className: f ? undefined : node.folder ? 'nav-folder-off' : 'nav-folder-parent',
+              icon: (
+                <span className="anticon" style={{ marginInlineStart: indent }}>
+                  <FolderIcon folder={node.folder} />
+                </span>
+              ),
               label: (
                 <Flex justify="space-between" align="center" gap={8}>
-                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{folderLabel(f)}</span>
-                  {folderCount(f.unreadCount, f.localCount, UNREADLESS.includes(f.specialUse ?? ''))}
+                  <span title={node.folder && !f ? t.layout.mail.folderOff(node.name) : node.name} style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                    {node.name}
+                  </span>
+                  {f && folderCount(f.unreadCount, f.localCount, UNREADLESS.includes(f.specialUse ?? ''))}
                 </Flex>
               ),
-            })),
+            };
+          }),
         ],
       };
     });
@@ -654,6 +656,7 @@ function Shell({ username, userId }: { username: string; userId: number }) {
     if (kind === 'view' && value !== 'inbox') next.set('view', value!);
     if (kind === 'account' || kind === 'acc') next.set('account', value!);
     if (kind === 'folder') next.set('folder', value!);
+    if (kind === 'folder-off') return null;
     if (kind === 'cat') {
       next.set('view', 'all');
       next.set('q', categoryQuery(value!));
@@ -670,7 +673,26 @@ function Shell({ username, userId }: { username: string; userId: number }) {
   // 点击时先单独把高亮切过去（普通更新，立即提交），页面随后渲染
   const [pendingKey, setPendingKey] = useState<string | null>(null);
   useEffect(() => setPendingKey(null), [location.key]);
+  const offerFolderSync = (id: string) => {
+    const f = folders.data?.find((x) => String(x.id) === id);
+    if (!f) return;
+    modal.confirm({
+      title: t.layout.mail.folderOffTitle(folderLabel(f)),
+      content: t.layout.mail.folderOffDesc,
+      okText: t.layout.mail.folderOffEnable,
+      onOk: async () => {
+        try {
+          await api(`/api/admin/folders/${f.id}`, { method: 'PATCH', body: { syncEnabled: true } });
+          await qc.invalidateQueries({ queryKey: ['folders'] });
+          navigate(`/mail?folder=${f.id}`);
+        } catch (e) {
+          message.error((e as Error).message);
+        }
+      },
+    });
+  };
   const onClick: MenuProps['onClick'] = ({ key }) => {
+    if (key.startsWith('folder-off:')) return offerFolderSync(key.slice('folder-off:'.length));
     const url = urlOf(key);
     if (!url) return;
     if (key !== selectedKey) setPendingKey(key);
@@ -748,7 +770,6 @@ function Shell({ username, userId }: { username: string; userId: number }) {
 
   const componentSize = useComponentSize();
   const radiusScale = RADIUS[useRadius()].scale;
-  const { message } = AntApp.useApp();
   useUpdateNotice();
   // 先把登录状态改成未登录，界面立即切到登录页；再清掉其余缓存的数据。
   // 不能直接 qc.clear()：登录状态的查询也会被删掉，页面收不到变化，看起来点了没反应

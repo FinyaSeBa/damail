@@ -29,6 +29,7 @@ export type AccountSummary = {
   status: 'connecting' | 'syncing' | 'idle' | 'error' | 'disabled';
   lastError: string | null;
   lastSyncAt: string | null;
+  syncSinceDays: number;
   inboxUnread: number;
   messageCount: number;
 };
@@ -70,6 +71,7 @@ export type Folder = {
   accountId: number;
   path: string;
   name: string;
+  delimiter: string | null;
   specialUse: string | null;
   syncEnabled: boolean;
   totalCount: number;
