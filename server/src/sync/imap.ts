@@ -1,4 +1,4 @@
-import { ImapFlow } from 'imapflow';
+import { ImapFlow, type ListResponse } from 'imapflow';
 import { L } from '../i18n/index.js';
 import { allowsPlaintext } from '../lib/transport-security.js';
 import { OAuthRefreshError } from '../services/oauth.js';
@@ -33,6 +33,30 @@ export function createImapClient(p: ImapParams): ImapFlow {
     autoIdleDelay: 1000,
     connectionTimeout: 30_000,
     greetingTimeout: 20_000,
+  });
+}
+
+// imapflow 按名称识别系统文件夹时没收录的名字（如飞书的「已归档」），键为小写
+const FOLDER_ALIASES = new Map([
+  ['已归档', '\\Archive'],
+  ['archived', '\\Archive'],
+  ['已删除', '\\Trash'],
+]);
+
+/**
+ * 服务器没有标记、imapflow 也没认出来的归档和已删除文件夹，按名称补上 specialUse。
+ * 只补缺少的类型，并且只看顶层或 INBOX 下一级，避免把「项目/已归档」这类自建文件夹当成系统文件夹
+ */
+export function fillSpecialUse<T extends Pick<ListResponse, 'name' | 'parent' | 'specialUse'>>(list: T[]): T[] {
+  const assigned = new Set(list.map((f) => f.specialUse));
+  // Gmail 归档就是移到「所有邮件」，不能改成移到用户自建的同名标签
+  if (assigned.has('\\All')) assigned.add('\\Archive');
+  return list.map((f) => {
+    const use = FOLDER_ALIASES.get(f.name.trim().toLowerCase());
+    const topLevel = !f.parent.length || (f.parent.length === 1 && f.parent[0]!.toUpperCase() === 'INBOX');
+    if (!use || f.specialUse || !topLevel || assigned.has(use)) return f;
+    assigned.add(use);
+    return { ...f, specialUse: use };
   });
 }
 

@@ -8,7 +8,7 @@ import { proxyUrlById } from '../services/proxy.js';
 import { bus, newMessagesEvent } from '../lib/events.js';
 import { ingestMessage } from '../services/ingest.js';
 import { isRecentMessage, onNewMessage } from '../services/pipeline.js';
-import { createImapClient, describeImapError } from './imap.js';
+import { createImapClient, describeImapError, fillSpecialUse } from './imap.js';
 import { arrivalPolicy, type SyncPhase, isDefaultSynced, refreshUnread, StatusReporter } from './status.js';
 import { L } from '../i18n/index.js';
 import { isMessageDataError } from '../lib/db-errors.js';
@@ -243,7 +243,7 @@ export class AccountWorker {
   }
 
   private async refreshFolders(client: ImapFlow): Promise<Folder[]> {
-    const listed = (await client.list()).filter((f) => !f.flags.has('\\Noselect') && !f.flags.has('\\NonExistent'));
+    const listed = fillSpecialUse((await client.list()).filter((f) => !f.flags.has('\\Noselect') && !f.flags.has('\\NonExistent')));
     const inbox = listed.find((f) => f.specialUse === '\\Inbox' || f.path.toUpperCase() === 'INBOX');
     if (inbox) this.inboxPath = inbox.path;
 
