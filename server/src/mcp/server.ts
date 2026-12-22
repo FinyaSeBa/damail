@@ -270,19 +270,22 @@ function guardTools(server: McpServer, auth: AuthContext) {
       (allowed: () => boolean, denied: () => ToolResult) =>
       async (...args: unknown[]) => {
         const input = cfg.inputSchema ? args[0] : undefined;
-        if (!allowed()) {
-          const res = denied();
-          auditToolCall(name, input, { error: res.content[0]?.text, status: 403 });
-          return res;
-        }
-        try {
-          const res = (await cb(...args)) as { isError?: boolean; content?: { type: string; text?: string }[] } | undefined;
-          auditToolCall(name, input, res?.isError ? { error: res.content?.find((x) => x.type === 'text')?.text, status: 400 } : { status: 200 });
-          return res;
-        } catch (err) {
-          auditToolCall(name, input, { error: (err as Error).message, status: 500 });
-          throw err;
-        }
+        const { requestId } = args.at(-1) as { requestId?: string | number };
+        return auditToolCall(name, input, requestId, async (record) => {
+          if (!allowed()) {
+            const res = denied();
+            record({ error: res.content[0]?.text, status: 403 });
+            return res;
+          }
+          try {
+            const res = (await cb(...args)) as { isError?: boolean; content?: { type: string; text?: string }[] } | undefined;
+            record(res?.isError ? { error: res.content?.find((x) => x.type === 'text')?.text, status: 400 } : { status: 200 });
+            return res;
+          } catch (err) {
+            record({ error: (err as Error).message, status: 500 });
+            throw err;
+          }
+        });
       };
     if (auth.kind === 'oauth') {
       const need = OAUTH_TOOL_SCOPES[name];
@@ -1181,6 +1184,13 @@ export const mcpRoutes = new Hono<AppEnv>().use(requireAuth('read', { oauth: tru
   });
   const server = createMcpServer(auth);
   await server.connect(transport);
+  // 取消消息只可能针对同一批里的调用（每个请求独立的 server）。SDK 取消后不再回复，整个请求会一直挂着、
+  // 审计也写不出来，而工具照样会执行，所以忽略它，正常返回结果（协议允许忽略）
+  const onmessage = transport.onmessage;
+  transport.onmessage = (msg, extra) => {
+    if ('method' in msg && msg.method === 'notifications/cancelled') return;
+    onmessage?.(msg, extra);
+  };
   try {
     return await transport.handleRequest(c.req.raw);
   } finally {
