@@ -11,13 +11,15 @@ import {
   WechatWorkOutlined,
 } from '@ant-design/icons';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { App, Button, Checkbox, Drawer, Flex, Form, Input, Modal, Popconfirm, Switch, Table, Tag, Tooltip, Typography } from 'antd';
+import { App, Button, Checkbox, Drawer, Flex, Form, Input, Modal, Popconfirm, Switch, Table, Tag, Typography } from 'antd';
 import { useState, type ReactNode } from 'react';
 import { api, type Channel, type ChannelDelivery } from '../../api';
 import { fromNow } from '../../lib/format';
 import { horizontalForm } from '../../lib/form';
 import { TableFill } from '../../components/TableFill';
+import { useIsMobile } from '../../hooks/viewport';
 import { t, type Messages } from '../../i18n';
+import { Tooltip } from '../../components/Tooltip';
 
 export type ChannelList = { items: Channel[]; events: Record<string, string>; types: Channel['type'][] };
 
@@ -130,6 +132,7 @@ type FormValues = { name: string; type: Channel['type']; events: string[]; enabl
 export function ChannelsPage() {
   const { message } = App.useApp();
   const qc = useQueryClient();
+  const isMobile = useIsMobile();
   const list = useQuery({ queryKey: ['channels'], queryFn: () => api<ChannelList>('/api/admin/channels') });
   const [editing, setEditing] = useState<Channel | 'new' | null>(null);
   const [history, setHistory] = useState<Channel | null>(null);
@@ -202,9 +205,9 @@ export function ChannelsPage() {
   };
 
   return (
-    <div style={{ padding: 24, height: '100%', overflow: 'auto', boxSizing: 'border-box', display: 'flex', flexDirection: 'column' }}>
+    <div className="page-pad settings-flex-page">
       <Flex align="center" justify="space-between" style={{ marginBottom: 16 }} gap={16} wrap>
-        <div>
+        <div style={{ minWidth: 0, flex: '1 1 200px' }}>
           <Typography.Title level={4} style={{ margin: 0 }}>
             {t.channels.title}
           </Typography.Title>
@@ -230,7 +233,7 @@ export function ChannelsPage() {
                 dataIndex: 'name',
                 minWidth: 180,
                 render: (name, ch) => (
-                  <Flex gap={8} align="center">
+                  <Flex gap={8} align="center" wrap>
                     <TypeIcon type={ch.type} size={22} />
                     <span>{name}</span>
                     <Typography.Text type="secondary" style={{ fontSize: 12 }}>
@@ -288,13 +291,20 @@ export function ChannelsPage() {
         onCancel={() => setEditing(null)}
         width={720}
         destroyOnHidden
-        styles={{ body: { maxHeight: 'calc(100vh - 240px)', overflow: 'auto', marginInline: -24, paddingInline: 24 } }}
+        styles={{
+          body: {
+            maxHeight: isMobile ? 'calc(100dvh - 228px - var(--sat) - var(--sab))' : 'calc(100dvh - 240px)',
+            overflowY: 'auto',
+            marginInline: -24,
+            paddingInline: 24,
+          },
+        }}
         footer={
-          <Flex justify="space-between" gap={8}>
+          <Flex justify="space-between" gap={8} wrap>
             <Button icon={<SendOutlined />} loading={testing} onClick={sendTest}>
               {t.channels.sendTest}
             </Button>
-            <Flex gap={8}>
+            <Flex gap={8} wrap>
               <Button onClick={() => setEditing(null)}>{t.common.cancel}</Button>
               <Button type="primary" loading={saving} onClick={save}>
                 {t.common.save}
@@ -376,7 +386,7 @@ export function ChannelsPage() {
           })}
 
           <Form.Item label={t.channels.pushEvents} extra={t.channels.pushEventsExtra}>
-            <Flex gap={12} align="center" style={{ height: 'var(--ant-control-height)', marginBottom: 4 }}>
+            <Flex gap={12} align="center" wrap style={{ minHeight: 'var(--ant-control-height)', marginBottom: 4 }}>
               <Typography.Link onClick={() => form.setFieldValue('events', RECOMMENDED_EVENTS)}>{t.channels.recommended}</Typography.Link>
               <Typography.Link onClick={() => form.setFieldValue('events', Object.keys(events))}>{t.channels.all}</Typography.Link>
               <Typography.Link onClick={() => form.setFieldValue('events', [])}>{t.channels.clear}</Typography.Link>
@@ -411,7 +421,7 @@ export function ChannelsPage() {
         </Form>
       </Modal>
 
-      <Drawer open={!!history} title={t.channels.historyTitle(history?.name ?? '')} size={560} onClose={() => setHistory(null)} destroyOnHidden>
+      <Drawer open={!!history} title={t.channels.historyTitle(history?.name ?? '')} size={isMobile ? '100%' : 560} onClose={() => setHistory(null)} destroyOnHidden>
         {history && <Deliveries channelId={history.id} />}
       </Drawer>
     </div>
@@ -419,6 +429,7 @@ export function ChannelsPage() {
 }
 
 function Deliveries({ channelId }: { channelId: number }) {
+  const isMobile = useIsMobile();
   const q = useQuery({
     queryKey: ['channel-deliveries', channelId],
     queryFn: () => api<ChannelDelivery[]>(`/api/admin/channels/${channelId}/deliveries`),
@@ -429,24 +440,29 @@ function Deliveries({ channelId }: { channelId: number }) {
       rowKey="id"
       bordered
       size="small"
+      className="channel-deliveries-table"
       loading={q.isPending}
       dataSource={q.data}
       pagination={false}
+      scroll={isMobile ? undefined : { x: 420 }}
       columns={[
         {
           title: t.channels.content,
-          minWidth: 200,
+          minWidth: isMobile ? undefined : 200,
           dataIndex: 'title',
           render: (title: string, d) => (
-            <div>
-              <Typography.Text ellipsis style={{ maxWidth: 300, display: 'block' }}>
+            <div style={{ minWidth: 0 }}>
+              <Typography.Text
+                ellipsis={isMobile ? undefined : true}
+                style={isMobile ? { display: 'block', overflowWrap: 'anywhere', wordBreak: 'break-word' } : { maxWidth: 300, display: 'block' }}
+              >
                 {title}
               </Typography.Text>
-              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              <Typography.Text type="secondary" style={{ fontSize: 12, overflowWrap: 'anywhere', wordBreak: 'break-word' }}>
                 {d.event} · {fromNow(d.createdAt)}
               </Typography.Text>
               {d.error && (
-                <Typography.Text type="danger" style={{ fontSize: 12, display: 'block' }}>
+                <Typography.Text type="danger" style={{ fontSize: 12, display: 'block', overflowWrap: 'anywhere', wordBreak: 'break-word' }}>
                   {d.error}
                 </Typography.Text>
               )}
@@ -456,9 +472,9 @@ function Deliveries({ channelId }: { channelId: number }) {
         {
           title: t.channels.status,
           dataIndex: 'status',
-          width: 110,
+          width: isMobile ? 96 : 110,
           render: (s: ChannelDelivery['status'], d) => (
-            <Tag color={DELIVERY_COLOR[s]}>
+            <Tag color={DELIVERY_COLOR[s]} style={{ marginInlineEnd: 0, whiteSpace: 'nowrap' }}>
               {t.channels.delivery[s]}
               {d.attempts > 1 ? ` ×${d.attempts}` : ''}
             </Tag>

@@ -1,6 +1,6 @@
 import { CheckOutlined, PlusOutlined } from '@ant-design/icons';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { App, Flex, Select, Tag, Tooltip, theme } from 'antd';
+import { App, Flex, Select, Tag, theme } from 'antd';
 import { useState, type MouseEvent } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { api, type LabelBrief } from '../api';
@@ -8,6 +8,7 @@ import { useLabels } from '../hooks/data';
 import { pickText, t, useLocale } from '../i18n';
 import { readerKey } from '../lib/readerCache';
 import { labelQuery } from '../lib/search';
+import { Tooltip } from './Tooltip';
 
 export const labelUrl = (name: string) => `/mail?view=all&q=${encodeURIComponent(labelQuery(name))}`;
 
@@ -48,7 +49,7 @@ export function LabelTags({ labels, max = 2 }: { labels: LabelBrief[] | undefine
         </Tag>
       ))}
       {rest.length > 0 && (
-        <Tooltip title={rest.map(labelName).join(t.labels.listSep)}>
+        <Tooltip inControl title={rest.map(labelName).join(t.labels.listSep)}>
           <Tag style={style}>+{rest.length}</Tag>
         </Tooltip>
       )}
@@ -112,7 +113,7 @@ export function MessageLabels({ messageId, threadId, labels }: { messageId: numb
           style={{ marginInlineEnd: 0, cursor: 'pointer' }}
           title={t.labels.viewLabel(labelName(l))}
           onClick={() => navigate(labelUrl(labelName(l)))}
-          closeIcon={<Tooltip title={t.labels.removeTip}>×</Tooltip>}
+          closeIcon={<Tooltip inControl title={t.labels.removeTip}>×</Tooltip>}
           onClose={(e) => {
             e.preventDefault();
             e.stopPropagation();

@@ -1,5 +1,5 @@
-import { Tooltip } from 'antd';
 import type { ReactNode } from 'react';
+import { Tooltip } from './Tooltip';
 
 /** 鼠标悬浮或触屏点按都能查看完整内容，避免触发整行的打开和拖选。 */
 export function ThreadInfoButton({ className, details, children }: { className: string; details: string; children: ReactNode }) {

@@ -1,12 +1,13 @@
 import { ArrowDownOutlined, ArrowUpOutlined, HolderOutlined, SortAscendingOutlined } from '@ant-design/icons';
 import { useQueryClient } from '@tanstack/react-query';
-import { App, Button, Flex, Modal, Tooltip, Typography } from 'antd';
+import { App, Button, Flex, Modal, Typography } from 'antd';
 import { useState } from 'react';
 import { api, ApiError, type AccountSummary } from '../api';
 import { intlLocale, t } from '../i18n';
 import { moveAccount, sortAccountsByName } from '../lib/accountOrder';
 import { accountIconDomain, colorFor } from '../lib/format';
 import { SenderAvatar } from './SenderAvatar';
+import { Tooltip } from './Tooltip';
 
 type Mailbox = Pick<AccountSummary, 'id' | 'name' | 'email' | 'provider' | 'color'>;
 
