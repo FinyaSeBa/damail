@@ -11,7 +11,7 @@ With the repository's `docker-compose.yml`, put these in the `.env` file next to
 
 | Variable | Default | Description |
 |---|---|---|
-| `MASTER_KEY` | — | **Required.** 32-byte key (`openssl rand -hex 32`) that encrypts mailbox credentials and signs sessions. Back it up |
+| `MASTER_KEY` | — | **Required.** 32-byte key (`openssl rand -hex 32`) that encrypts mailbox credentials and signs sessions. Back it up. It does not encrypt mail content; see [Data encryption](/docs/quick-start/#data-encryption) |
 | `POSTGRES_PASSWORD` | `damail` | Password for the bundled PostgreSQL |
 | `PUBLIC_URL` | `http://localhost:8787` | Public URL, used for OAuth callbacks and the MCP address |
 | `COOKIE_SECURE` | `false` | Set to `true` when served over HTTPS |

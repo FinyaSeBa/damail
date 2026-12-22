@@ -42,7 +42,7 @@ DaMail 是一个 Node.js 服务加一个 PostgreSQL 数据库，打包成一个 
 
 - **服务端**：Hono + Drizzle ORM + imapflow，负责同步、发信、AI 任务队列、MCP 和 REST API
 - **网页**：React + Ant Design，构建后由服务端直接提供
-- **数据**：邮件索引和设置在 PostgreSQL，原始邮件和附件在数据目录；邮箱凭证用 `MASTER_KEY` 加密
+- **数据**：邮件索引和设置在 PostgreSQL，原始邮件和附件在数据目录；邮箱凭证用 `MASTER_KEY` 加密，邮件内容不加密，见[数据加密](/zh/docs/quick-start/#数据加密)
 
 ## 从这里开始
 

@@ -11,7 +11,7 @@ DaMail 的大部分设置都在网页上完成（邮箱、模型、规则、通�
 
 | 变量 | 默认值 | 说明 |
 |---|---|---|
-| `MASTER_KEY` | — | **必填**。32 字节密钥（`openssl rand -hex 32`），加密邮箱凭证、签发会话。务必备份 |
+| `MASTER_KEY` | — | **必填**。32 字节密钥（`openssl rand -hex 32`），加密邮箱凭证、签发会话。务必备份。不用于加密邮件内容，见[数据加密](/zh/docs/quick-start/#数据加密) |
 | `POSTGRES_PASSWORD` | `damail` | Compose 里 PostgreSQL 的密码 |
 | `PUBLIC_URL` | `http://localhost:8787` | 对外访问地址，用于 OAuth 回调、MCP 地址等 |
 | `COOKIE_SECURE` | `false` | 通过 HTTPS 访问时设为 `true` |
