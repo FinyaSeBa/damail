@@ -449,8 +449,8 @@ function Shell({ username, userId }: { username: string; userId: number }) {
           },
           ...rows.map(({ node, depth }) => {
             const f = node.folder?.syncEnabled ? node.folder : null;
-            // 侧栏较窄，层级很深时不再继续缩进
-            const indent = Math.min(depth, 4) * 16;
+            // 侧栏较窄，缩进太大名字会显示不下；层级很深时不再继续缩进
+            const indent = Math.min(depth, 4) * 8;
             return {
               // 没有同步的上级只用来显示层级，不能点开
               key: f ? `folder:${f.id}` : `folder-parent:${a.id}:${node.key}`,
@@ -463,7 +463,9 @@ function Shell({ username, userId }: { username: string; userId: number }) {
               ),
               label: (
                 <Flex justify="space-between" align="center" gap={8}>
-                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{node.name}</span>
+                  <span title={node.name} style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                    {node.name}
+                  </span>
                   {f && folderCount(f.unreadCount, f.localCount, UNREADLESS.includes(f.specialUse ?? ''))}
                 </Flex>
               ),
