@@ -312,7 +312,12 @@ test('暂停时邮件保留安全检测和普通收信规则，任务正常完�
   await budget.saveAiBudget(daily);
   await charge(10);
   const id = env.messages.work.id;
-  const [target] = await env.db.insert(env.schema.channels).values({ name: 'disabled', type: 'webhook', configEnc: 'unused', enabled: false }).returning();
+  // 指向本机不通的端口：只看有没有排推送任务，不真正投递
+  const { encryptChannelConfig } = await import('../src/services/notify.js');
+  const [target] = await env.db
+    .insert(env.schema.channels)
+    .values({ name: 'local', type: 'webhook', configEnc: encryptChannelConfig({ url: 'http://127.0.0.1:9/hook' }) })
+    .returning();
   await env.db.insert(env.schema.rules).values({
     name: 'local',
     conditions: [{ field: 'subject', op: 'contains', value: 'work-mail' }],
