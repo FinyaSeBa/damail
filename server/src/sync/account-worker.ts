@@ -45,6 +45,8 @@ export class AccountWorker {
   private wakeBackoff: (() => void) | null = null;
   private retryNow = false;
   private inboxPath = 'INBOX';
+  /** 最近一次同步成功时用的连接 */
+  private syncedClient: ImapFlow | null = null;
   /** 上次同步垃圾邮件时的 UIDNEXT，STATUS 返回的值变了才去同步 */
   private junkUidNext: number | undefined;
 
@@ -182,19 +184,24 @@ export class AccountWorker {
 
   private async drain() {
     while (this.pending !== 'none' && this.client?.usable) {
+      const client = this.client;
       const kind = this.pending;
       this.pending = 'none';
       try {
         await this.setStatus('syncing');
         if (kind === 'all') await this.syncAll();
         else await this.syncInbox();
+        this.syncedClient = client;
         await this.setStatus('idle');
       } catch (err) {
         const message = describeImapError(err);
         console.warn(`[sync:${this.accountId}] 同步失败: ${message}`);
-        await this.setStatus('error', message);
+        // 有些服务端（如 QQ 邮箱）会定期断开长连接：同步成功过的连接断了直接重连，不算异常；
+        // 还没同步成功就断开、或者重连失败，照常报错
+        const dropped = this.syncedClient === client && ['NoConnection', 'EConnectionClosed'].includes((err as { code?: string }).code ?? '');
+        if (!dropped) await this.setStatus('error', message);
         // 关闭连接交给 loop 重连，避免连接处于未知状态
-        this.client?.close();
+        client.close();
         return;
       }
     }
