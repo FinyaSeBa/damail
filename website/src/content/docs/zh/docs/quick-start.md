@@ -120,6 +120,20 @@ location / {
 
 本机开发可使用 `http://localhost` 或 `http://127.0.0.1`。通过局域网 IP 或域名访问时，请配置 HTTPS。安装后的应用仍需联网，暂不支持离线邮件和后台同步。
 
+## 安卓应用（社区）
+
+[DaMail for Android](https://github.com/linusxiong/DaMail_Android) 是社区开发的开源原生客户端。它是第三方项目，不由 DaMail 团队维护，使用中的问题请到它自己的仓库反馈。
+
+需要 Android 12 或更高版本。可以从 [GitHub Releases](https://github.com/linusxiong/DaMail_Android/releases)、Obtainium 或它的 F-Droid 仓库安装，然后填写实例地址，用 DaMail 账号登录。
+
+DaMail v0.7.0 及以上版本支持通过 Web Push 向它实时推送新邮件通知，应用在后台时也能收到：
+
+1. 在手机上安装一个 [UnifiedPush](https://unifiedpush.org/) 分发器：有 Google Play 服务的手机用 [gCompat-UP](https://codeberg.org/UnifiedPush/fcm-distributor)，[ntfy](https://ntfy.sh/) 则在任何手机上都能用
+2. 在应用的「设置 → 通知」中打开「新邮件」，再点「UnifiedPush」
+3. 网页的「通知 → 通知渠道」里会出现名为 `DaMail Android · <机型>` 的渠道，可以点「发送测试」确认能收到
+
+服务器需要能访问推送服务（gCompat-UP 用的是 Google FCM，ntfy 用的是 ntfy 服务器）。没有安装分发器时，应用大约每 15 分钟检查一次新邮件。详见 [Web Push（UnifiedPush）](/zh/docs/automation/notifications/#web-pushunifiedpush)。
+
 ## 桌面通知
 
 通过 HTTPS 或 `localhost` 打开 DaMail，在「基础设置 → 外观设置」中开启「桌面通知」，并在浏览器中允许通知。开关默认关闭，按用户保存在当前浏览器中。恢复默认外观不会改变通知设置。
