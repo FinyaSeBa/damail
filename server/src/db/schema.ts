@@ -154,6 +154,8 @@ export const accounts = pgTable('accounts', {
   syncSinceDays: integer().notNull().default(90),
   // 轮询间隔（秒），null 表示用 POLL_INTERVAL_SEC 的默认值；IMAP 收件箱另有 IDLE 实时推送
   pollIntervalSec: integer(),
+  // 新发现的文件夹也自动开启同步（汇总文件夹除外），用户单独关掉的不会重新打开
+  autoSyncFolders: boolean().notNull().default(false),
   // 写信时附在正文后面的签名（HTML），为空表示不用签名
   signatureHtml: text(),
   // IMAP、SMTP 和 OAuth 刷新令牌都走这个代理，为空表示直连

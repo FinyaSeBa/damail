@@ -55,6 +55,7 @@ import {
   LineChartOutlined,
   InfoCircleOutlined,
   HistoryOutlined,
+  RightOutlined,
 } from '@ant-design/icons';
 import { useQueryClient } from '@tanstack/react-query';
 import { App as AntApp, Avatar, Badge, Button, ConfigProvider, Drawer, Dropdown, Flex, Layout, Menu, theme, type MenuProps } from 'antd';
@@ -67,7 +68,7 @@ import { useNewRelease } from '../hooks/updates';
 import { useViewport } from '../hooks/viewport';
 import { DRAFT_TABS, defaultDraftTab } from '../pages/OutboxPage';
 import { accountIconDomain, colorFor, folderLabel, folderTree } from '../lib/format';
-import { archiveSources, flattenFolderTree } from '../lib/folderTree';
+import { archiveSources, flattenFolderTree, type FolderNode, type FolderTreeRow } from '../lib/folderTree';
 import { defaultSenderId } from '../lib/accountOrder';
 import { categoryOfQuery, categoryQuery, labelOfQuery, labelQuery } from '../lib/search';
 import { CATEGORY_META } from './Insight';
@@ -85,6 +86,8 @@ import { RADIUS, useComponentSize, useRadius, type SizeKey } from '../lib/theme'
 import { Tooltip } from './Tooltip';
 
 const OPEN_KEYS = 'damail.sider.open';
+// 侧栏里收起的文件夹，存「邮箱 ID:文件夹路径」
+const COLLAPSED_FOLDERS = 'damail.sider.collapsedFolders';
 const WIDTH_KEY = 'damail.sider.width';
 const COLLAPSED_KEY = 'damail.sider.collapsed';
 const RAIL_WIDTH = 68;
@@ -200,6 +203,53 @@ function saveWidth(w: number) {
   }
 }
 
+function loadKeys(storageKey: string): string[] {
+  try {
+    const v = JSON.parse(localStorage.getItem(storageKey) ?? '[]') as unknown;
+    return Array.isArray(v) ? v.filter((k): k is string => typeof k === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveKeys(storageKey: string, keys: string[]) {
+  try {
+    localStorage.setItem(storageKey, JSON.stringify(keys));
+  } catch {
+    // 存不下只影响下次打开时的展开状态
+  }
+}
+
+const isInboxFolder = (f: Folder) => f.specialUse === '\\Inbox' || f.path.toUpperCase() === 'INBOX';
+const collapseKey = (accountId: number, node: FolderNode<Folder>) => `${accountId}:${node.key}`;
+/** 侧栏里文件夹对应的菜单项。没开启同步的点击时提示开启，服务器上没有的只用来分组，点击时展开 / 收起 */
+const folderItemKey = (accountId: number, node: FolderNode<Folder>) => {
+  if (!node.folder) return `folder-parent:${collapseKey(accountId, node)}`;
+  if (isInboxFolder(node.folder)) return `account:${accountId}`;
+  return node.folder.syncEnabled ? `folder:${node.folder.id}` : `folder-off:${node.folder.id}`;
+};
+
+function FolderToggle({ name, collapsed, onToggle }: { name: string; collapsed: boolean; onToggle: () => void }) {
+  return (
+    <button
+      type="button"
+      className="nav-folder-toggle"
+      aria-expanded={!collapsed}
+      aria-label={collapsed ? t.layout.mail.expandFolder(name) : t.layout.mail.collapseFolder(name)}
+      // 只展开 / 收起，不触发菜单项自己的点击（打开文件夹）
+      onClick={(e) => {
+        e.stopPropagation();
+        onToggle();
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') e.stopPropagation();
+      }}
+    >
+      <RightOutlined rotate={collapsed ? 0 : 90} />
+    </button>
+  );
+}
+
 function loadCollapsed() {
   try {
     return localStorage.getItem(COLLAPSED_KEY) === '1';
@@ -308,22 +358,20 @@ function Shell({ username, userId }: { username: string; userId: number }) {
   useCategories();
 
   // 邮箱默认收起，展开状态记在本地
-  const [openKeys, setOpenKeys] = useState<string[]>(() => {
-    try {
-      const v = JSON.parse(localStorage.getItem(OPEN_KEYS) ?? '[]') as unknown;
-      return Array.isArray(v) ? v.filter((k): k is string => typeof k === 'string') : [];
-    } catch {
-      return [];
-    }
-  });
+  const [openKeys, setOpenKeys] = useState(() => loadKeys(OPEN_KEYS));
   const onOpenChange = (keys: string[]) => {
     setOpenKeys(keys);
-    try {
-      localStorage.setItem(OPEN_KEYS, JSON.stringify(keys));
-    } catch {
-      // 存不下只影响下次打开时的展开状态
-    }
+    saveKeys(OPEN_KEYS, keys);
   };
+  // 文件夹默认展开，只记收起的
+  const [collapsedFolders, setCollapsedFolders] = useState(() => loadKeys(COLLAPSED_FOLDERS));
+  const toggleFolder = useCallback((key: string) => {
+    setCollapsedFolders((prev) => {
+      const next = prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key];
+      saveKeys(COLLAPSED_FOLDERS, next);
+      return next;
+    });
+  }, []);
 
   const totalUnread = (accounts.data ?? []).reduce((s, a) => s + a.inboxUnread, 0);
   const importantUnread = stats.data?.importantUnread ?? 0;
@@ -383,6 +431,27 @@ function Shell({ username, userId }: { username: string; userId: number }) {
     if (next !== section) navigate(lastPath.current[next]);
   };
 
+  // 每个邮箱在侧栏里显示的文件夹
+  const folderRows = useMemo(
+    () =>
+      new Map(
+        (accounts.data ?? []).map((a): [number, FolderTreeRow<Folder>[]] => {
+          const own = (folders.data ?? []).filter((f) => f.accountId === a.id);
+          return [a.id, flattenFolderTree(folderTree(own), (f) => f.syncEnabled, (n) => collapsedFolders.includes(collapseKey(a.id, n)))];
+        }),
+      ),
+    [accounts.data, folders.data, collapsedFolders],
+  );
+  // 正在看的文件夹被收起时，高亮收起它的上级
+  const visibleKey = (key: string) => {
+    if (!key.startsWith('folder:')) return key;
+    for (const [accountId, rows] of folderRows) {
+      const row = rows.find((r) => r.hidden.some((f) => key === `folder:${f.id}`));
+      if (row) return folderItemKey(accountId, row.node);
+    }
+    return key;
+  };
+
   const items: Record<PanelSection, MenuProps['items']> = useMemo(() => {
     // 未读数前面挂个红点，和总封数区分开
     const unreadMark = (n: number) => <NavCount n={n} level="unread" />;
@@ -397,11 +466,17 @@ function Shell({ username, userId }: { username: string; userId: number }) {
           <NavCount n={total} />
         </Tooltip>
       ) : null;
-    const isInboxFolder = (f: Folder) => f.specialUse === '\\Inbox' || f.path.toUpperCase() === 'INBOX';
+    // 收起后看不到的下级文件夹里的未读，合计到上级
+    const hiddenUnread = (row?: FolderTreeRow<Folder>) =>
+      (row?.hidden ?? []).reduce((n, f) => n + (UNREADLESS.includes(f.specialUse ?? '') ? 0 : f.unreadCount), 0);
+    const folderToggle = (accountId: number, name: string, row?: FolderTreeRow<Folder>) =>
+      row?.expandable && <FolderToggle name={name} collapsed={row.hidden.length > 0} onToggle={() => toggleFolder(collapseKey(accountId, row.node))} />;
     const accountItems = (accounts.data ?? []).map((a) => {
       const own = (folders.data ?? []).filter((f) => f.accountId === a.id);
       const inboxTotal = own.filter((f) => f.syncEnabled && isInboxFolder(f)).reduce((n, f) => n + f.localCount, 0);
-      const rows = flattenFolderTree(folderTree(own), (f) => f.syncEnabled).filter(({ node }) => !node.folder || !isInboxFolder(node.folder));
+      const allRows = folderRows.get(a.id) ?? [];
+      const inboxRow = allRows.find(({ node }) => node.folder && isInboxFolder(node.folder));
+      const rows = allRows.filter((r) => r !== inboxRow);
       return {
         key: `acc:${a.id}`,
         icon: (
@@ -429,25 +504,30 @@ function Shell({ username, userId }: { username: string; userId: number }) {
         children: [
           {
             key: `account:${a.id}`,
-            icon: <InboxOutlined className="inbox-icon" />,
+            icon: (
+              <span className="anticon nav-folder-icon">
+                {folderToggle(a.id, t.layout.mail.inbox, inboxRow)}
+                <InboxOutlined className="inbox-icon" />
+              </span>
+            ),
             label: (
               <Flex justify="space-between" align="center" gap={8}>
                 <span>{t.layout.mail.inbox}</span>
-                {folderCount(a.inboxUnread, inboxTotal)}
+                {folderCount(a.inboxUnread + hiddenUnread(inboxRow), inboxTotal)}
               </Flex>
             ),
           },
-          ...rows.map(({ node, depth }) => {
+          ...rows.map((r) => {
+            const { node, depth } = r;
             const f = node.folder?.syncEnabled ? node.folder : null;
             // 侧栏较窄，缩进太大名字会显示不下；层级很深时不再继续缩进
             const indent = Math.min(depth, 4) * 8;
             return {
-              // 上级没有开启同步时点击提示开启；服务器上没有这个文件夹的只用来显示层级，不能点
-              key: f ? `folder:${f.id}` : node.folder ? `folder-off:${node.folder.id}` : `folder-parent:${a.id}:${node.key}`,
-              disabled: !node.folder,
-              className: f ? undefined : node.folder ? 'nav-folder-off' : 'nav-folder-parent',
+              key: folderItemKey(a.id, node),
+              className: f || !node.folder ? undefined : 'nav-folder-off',
               icon: (
-                <span className="anticon" style={{ marginInlineStart: indent }}>
+                <span className="anticon nav-folder-icon" style={{ marginInlineStart: indent }}>
+                  {folderToggle(a.id, node.name, r)}
                   <FolderIcon folder={node.folder} />
                 </span>
               ),
@@ -456,7 +536,7 @@ function Shell({ username, userId }: { username: string; userId: number }) {
                   <span title={node.folder && !f ? t.layout.mail.folderOff(node.name) : node.name} style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
                     {node.name}
                   </span>
-                  {f && folderCount(f.unreadCount, f.localCount, UNREADLESS.includes(f.specialUse ?? ''))}
+                  {folderCount((f && !UNREADLESS.includes(f.specialUse ?? '') ? f.unreadCount : 0) + hiddenUnread(r), f?.localCount ?? 0)}
                 </Flex>
               ),
             };
@@ -644,6 +724,8 @@ function Shell({ username, userId }: { username: string; userId: number }) {
     hasArchive,
     labels.data,
     openKeys,
+    folderRows,
+    toggleFolder,
     selectedKey,
     token,
     pendingCount,
@@ -661,7 +743,7 @@ function Shell({ username, userId }: { username: string; userId: number }) {
     if (kind === 'view' && value !== 'inbox') next.set('view', value!);
     if (kind === 'account' || kind === 'acc') next.set('account', value!);
     if (kind === 'folder') next.set('folder', value!);
-    if (kind === 'folder-off') return null;
+    if (kind === 'folder-off' || kind === 'folder-parent') return null;
     if (kind === 'cat') {
       next.set('view', 'all');
       next.set('q', categoryQuery(value!));
@@ -697,6 +779,7 @@ function Shell({ username, userId }: { username: string; userId: number }) {
     });
   };
   const onClick: MenuProps['onClick'] = ({ key }) => {
+    if (key.startsWith('folder-parent:')) return toggleFolder(key.slice('folder-parent:'.length));
     if (key.startsWith('folder-off:')) return offerFolderSync(key.slice('folder-off:'.length));
     const url = urlOf(key);
     if (!url) return;
@@ -705,6 +788,8 @@ function Shell({ username, userId }: { username: string; userId: number }) {
   };
   const onDrawerMenuClick: MenuProps['onClick'] = (info) => {
     onClick(info);
+    // 只是展开 / 收起，还没选好要看的文件夹
+    if (info.key.startsWith('folder-parent:')) return;
     setMobileDrawerOpen(false);
     setTabletDrawerOpen(false);
   };
@@ -1179,7 +1264,7 @@ function Shell({ username, userId }: { username: string; userId: number }) {
                 onContextMenu={onNavContextMenu}
                 mode="inline"
                 items={hasPanel(section) ? items[section] : []}
-                selectedKeys={[pendingKey ?? selectedKey]}
+                selectedKeys={[visibleKey(pendingKey ?? selectedKey)]}
                 // 选中某个分类 / 标签时自动展开对应的分组
                 openKeys={effectiveOpenKeys}
                 onOpenChange={onOpenChange}
@@ -1323,7 +1408,7 @@ function Shell({ username, userId }: { username: string; userId: number }) {
               onContextMenu={onNavContextMenu}
               mode="inline"
               items={hasPanel(section) ? items[section] : []}
-              selectedKeys={[pendingKey ?? selectedKey]}
+              selectedKeys={[visibleKey(pendingKey ?? selectedKey)]}
               openKeys={effectiveOpenKeys}
               onOpenChange={onOpenChange}
               onClick={onDrawerMenuClick}
@@ -1404,7 +1489,7 @@ function Shell({ username, userId }: { username: string; userId: number }) {
                 className="app-nav"
                 mode="inline"
                 items={items[drawerSection]}
-                selectedKeys={[pendingKey ?? selectedKey]}
+                selectedKeys={[visibleKey(pendingKey ?? selectedKey)]}
                 openKeys={effectiveOpenKeys}
                 onOpenChange={onOpenChange}
                 onClick={onDrawerMenuClick}

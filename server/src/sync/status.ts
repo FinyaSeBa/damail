@@ -24,6 +24,29 @@ export function isDefaultSynced(protocol: MailProtocol, path: string, specialUse
   return (protocol === 'imap' && path.toUpperCase() === 'INBOX') || DEFAULT_SYNCED.includes(specialUse ?? '');
 }
 
+/**
+ * 汇总文件夹里的邮件都是其他文件夹里的副本，批量开启和自动同步时跳过。
+ * Gmail 的「重要」没有识别出用途，但 [Gmail] 下面除了系统文件夹只有它。与 api/admin.ts 的 isAggregate 一致
+ */
+export function isAggregateFolder(folder: { path: string; specialUse?: string | null }) {
+  return folder.specialUse ? ['\\All', '\\Flagged'].includes(folder.specialUse) : /^\[(Gmail|Google Mail)\]\//.test(folder.path);
+}
+
+/** 新发现的文件夹要不要同步。auto 是邮箱的「自动同步所有文件夹」 */
+export function newFolderSync(protocol: MailProtocol, folder: { path: string; specialUse?: string | null }, auto: boolean) {
+  return {
+    syncEnabled: isDefaultSynced(protocol, folder.path, folder.specialUse) || (auto && !isAggregateFolder(folder)),
+    // Gmail 没有归档文件夹，已归档的邮件要单独开启
+    syncArchived: auto && isGmailAllMail(folder),
+  };
+}
+
+/** 发现文件夹时读最新的设置：同步任务里的账户信息可能是开关打开之前读的 */
+export async function autoSyncFolders(accountId: number) {
+  const row = await db.query.accounts.findFirst({ where: eq(accounts.id, accountId), columns: { autoSyncFolders: true } });
+  return row?.autoSyncFolders ?? false;
+}
+
 /** Gmail 的「所有邮件」：Gmail 归档只是去掉收件箱标签，归档的邮件都在这里 */
 export function isGmailAllMail(folder: { path: string; specialUse?: string | null }) {
   return folder.specialUse === '\\All' && /^\[(Gmail|Google Mail)\]\//.test(folder.path);

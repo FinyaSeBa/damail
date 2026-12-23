@@ -225,6 +225,13 @@
       "when": 1797969290612,
       "tag": "0031_gmail_archive",
       "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1798063203546,
+      "tag": "0032_auto_sync_folders",
+      "breakpoints": true
     }
   ]
 }

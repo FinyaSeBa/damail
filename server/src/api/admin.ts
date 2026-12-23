@@ -63,12 +63,28 @@ const accountInput = z.object({
 });
 
 // 汇总文件夹里的邮件都是其他文件夹里的副本，批量开启时跳过。
-// Gmail 的「重要」没有识别出用途，但 [Gmail] 下面除了系统文件夹只有它
+// Gmail 的「重要」没有识别出用途，但 [Gmail] 下面除了系统文件夹只有它。与 sync/status.ts 的 isAggregateFolder 一致
 const isAggregate = sql`(coalesce(${folders.specialUse}, '') IN ('\\All', '\\Flagged')
   OR (${folders.specialUse} IS NULL AND ${folders.path} ~ '^\\[(Gmail|Google Mail)\\]/'))`;
 
 // 与 isGmailAllMail 一致
 const isGmailAll = sql`(${folders.specialUse} = '\\All' AND ${folders.path} ~ '^\\[(Gmail|Google Mail)\\]/')`;
+
+/** 开启该邮箱已有的全部文件夹，返回这次开启的数量 */
+async function enableAllFolders(tx: Pick<typeof db, 'update'>, accountId: number) {
+  const rows = await tx
+    .update(folders)
+    .set({ syncEnabled: true })
+    .where(and(eq(folders.accountId, accountId), eq(folders.syncEnabled, false), sql`NOT ${isAggregate}`))
+    .returning({ id: folders.id });
+  // Gmail 没有归档文件夹，已归档的邮件不在上面开启的文件夹里，单独开启
+  const archived = await tx
+    .update(folders)
+    .set({ syncArchived: true })
+    .where(and(eq(folders.accountId, accountId), eq(folders.syncEnabled, false), eq(folders.syncArchived, false), isGmailAll))
+    .returning({ id: folders.id });
+  return rows.length + archived.length;
+}
 
 const API_SCOPES = ['read', 'organize', 'draft', 'send', 'automation'] as const;
 
@@ -285,26 +301,25 @@ export const adminRoutes = new Hono<AppEnv>()
     const id = Number(c.req.param('id'));
     const account = await db.query.accounts.findFirst({ where: eq(accounts.id, id), columns: { id: true } });
     if (!account) return c.json({ error: 'not found' }, 404);
-    const rows = await db
-      .update(folders)
-      .set({ syncEnabled: true })
-      .where(
-        and(
-          eq(folders.accountId, id),
-          eq(folders.syncEnabled, false),
-          sql`NOT ${isAggregate}`,
-        ),
-      )
-      .returning({ id: folders.id });
-    // Gmail 没有归档文件夹，已归档的邮件不在上面开启的文件夹里，单独开启
-    const archived = await db
-      .update(folders)
-      .set({ syncArchived: true })
-      .where(and(eq(folders.accountId, id), eq(folders.syncEnabled, false), eq(folders.syncArchived, false), isGmailAll))
-      .returning({ id: folders.id });
-    const enabled = rows.length + archived.length;
+    const enabled = await enableAllFolders(db, id);
     if (enabled) syncEngine.syncNow(id);
     return c.json({ enabled });
+  })
+  // 自动同步所有文件夹：打开时开启已有的文件夹，以后新发现的也自动开启；关闭时不改动已有的文件夹
+  .put('/accounts/:id/auto-sync-folders', async (c) => {
+    const id = Number(c.req.param('id'));
+    const body = z.object({ enabled: z.boolean() }).safeParse(await c.req.json().catch(() => ({})));
+    if (!body.success) return c.json(badRequest(body.error), 400);
+    const auto = body.data.enabled;
+    const enabled = await db.transaction(async (tx) => {
+      const [row] = await tx.update(accounts).set({ autoSyncFolders: auto }).where(eq(accounts.id, id)).returning({ id: accounts.id });
+      if (!row) return null;
+      return auto ? enableAllFolders(tx, id) : 0;
+    });
+    if (enabled === null) return c.json({ error: 'not found' }, 404);
+    // 顺便刷新文件夹列表，刚在服务器上新建的不用等下一轮
+    if (auto) syncEngine.syncNow(id);
+    return c.json({ autoSyncFolders: auto, enabled });
   })
   .patch('/folders/:id', async (c) => {
     const id = Number(c.req.param('id'));

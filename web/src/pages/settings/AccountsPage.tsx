@@ -59,6 +59,8 @@ function FoldersDrawer({ account, onClose }: { account: Account | null; onClose:
   const isMobile = useIsMobile();
   const folders = useFolders();
   const [enabling, setEnabling] = useState(false);
+  const [savingAuto, setSavingAuto] = useState(false);
+  const auto = account?.autoSyncFolders ?? false;
   const list = (folders.data ?? []).filter((f) => f.accountId === account?.id);
 
   const toggle = async (f: Folder, body: { syncEnabled?: boolean; syncArchived?: boolean }) => {
@@ -83,6 +85,19 @@ function FoldersDrawer({ account, onClose }: { account: Account | null; onClose:
     }
   };
 
+  const setAuto = async (on: boolean) => {
+    setSavingAuto(true);
+    try {
+      const { enabled } = await api<{ enabled: number }>(`/api/admin/accounts/${account!.id}/auto-sync-folders`, { method: 'PUT', body: { enabled: on } });
+      await Promise.all([qc.invalidateQueries({ queryKey: ['admin-accounts'] }), qc.invalidateQueries({ queryKey: ['folders'] })]);
+      message.success(on ? t.accounts.autoSyncOn(enabled) : t.accounts.autoSyncOff);
+    } catch (e) {
+      message.error((e as Error).message);
+    } finally {
+      setSavingAuto(false);
+    }
+  };
+
   return (
     <Drawer
       open={!!account}
@@ -103,6 +118,22 @@ function FoldersDrawer({ account, onClose }: { account: Account | null; onClose:
       }
     >
       <Typography.Paragraph type="secondary">{t.accounts.foldersHint}</Typography.Paragraph>
+      <Flex align="center" justify="space-between" gap={16} style={{ marginBottom: 16 }}>
+        <div>
+          <div id="auto-sync-folders">{t.accounts.autoSync}</div>
+          <Typography.Text type="secondary">{t.accounts.autoSyncHint}</Typography.Text>
+        </div>
+        {/* 打开会下载所有文件夹的邮件，先确认；关闭直接生效 */}
+        <Popconfirm
+          title={t.accounts.enableAllTitle}
+          description={<div style={{ maxWidth: 280 }}>{t.accounts.enableAllDesc}</div>}
+          placement="bottomRight"
+          disabled={auto || savingAuto}
+          onConfirm={() => setAuto(true)}
+        >
+          <Switch checked={auto} loading={savingAuto} aria-labelledby="auto-sync-folders" onChange={(on) => !on && void setAuto(false)} />
+        </Popconfirm>
+      </Flex>
       <Table<FolderRow>
         // 默认展开只在首次渲染时生效，换邮箱要重新挂载
         key={account?.id}
@@ -515,7 +546,8 @@ export function AccountsPage() {
           setShowHistory(false);
         }}
       />
-      <FoldersDrawer account={foldersOf} onClose={() => setFoldersOf(null)} />
+      {/* 开关改了以后用最新的邮箱数据 */}
+      <FoldersDrawer account={foldersOf && (accounts.data?.find((a) => a.id === foldersOf.id) ?? foldersOf)} onClose={() => setFoldersOf(null)} />
       <SignatureModal account={signatureOf} open={!!signatureOf} onClose={() => setSignatureOf(null)} />
     </div>
   );

@@ -59,6 +59,8 @@ export type Account = {
   syncSinceDays: number;
   /** 轮询间隔（秒），null 用默认 */
   pollIntervalSec: number | null;
+  /** 新发现的文件夹也自动开启同步 */
+  autoSyncFolders: boolean;
   proxyId: number | null;
   enabled: boolean;
   status: AccountSummary['status'];
