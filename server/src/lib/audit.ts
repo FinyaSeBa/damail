@@ -5,6 +5,7 @@ import { routePath } from 'hono/route';
 import type { AppEnv, AuthContext } from '../auth/index.js';
 import { db } from '../db/index.js';
 import { auditLogs } from '../db/schema.js';
+import { loggableError } from './db-errors.js';
 
 export type AuditSource = 'web' | 'api' | 'mcp' | 'oauth' | 'system';
 type Info = { accountId?: number; target?: string; detail?: Record<string, unknown> };
@@ -94,7 +95,7 @@ function write(rows: Row[]) {
   void db
     .insert(auditLogs)
     .values(rows)
-    .catch((err) => console.warn('[audit] 写入失败', err));
+    .catch((err) => console.warn('[audit] 写入失败', loggableError(err)));
 }
 
 // ---- 脱敏 ----

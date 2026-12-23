@@ -1,5 +1,6 @@
 import { ImapFlow, type ListResponse } from 'imapflow';
 import { L } from '../i18n/index.js';
+import { describeDbError } from '../lib/db-errors.js';
 import { allowsPlaintext } from '../lib/transport-security.js';
 import { OAuthRefreshError } from '../services/oauth.js';
 
@@ -67,6 +68,8 @@ type ImapError = Error & { code?: string; responseText?: string; authenticationF
 
 export function describeImapError(err: unknown): string {
   if (err instanceof OAuthRefreshError) return err.message;
+  const dbError = describeDbError(err);
+  if (dbError) return dbError;
   const e = err as ImapError;
   const text = `${e?.responseText ?? ''} ${e?.message ?? ''}`;
   if (/unsafe login/i.test(text)) return L('服务商拦截了不安全登录：请确认已开启 IMAP，并使用授权码登录', 'The provider blocked an insecure sign-in: make sure IMAP is enabled and sign in with an authorization code');

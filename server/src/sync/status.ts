@@ -1,6 +1,7 @@
 import { eq, inArray, sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { accounts, folders, type Account, type Folder } from '../db/schema.js';
+import { loggableError } from '../lib/db-errors.js';
 import { bus, isInbox, type MailProtocol } from '../lib/events.js';
 import { emitEvent } from '../services/notify.js';
 import { L } from '../i18n/index.js';
@@ -75,7 +76,7 @@ export class StatusReporter {
         title: L(`邮箱连接异常：${acc?.email ?? this.accountId}`, `Mailbox connection problem: ${acc?.email ?? this.accountId}`),
         body: error ?? L('未知错误', 'Unknown error'),
         data: { accountId: this.accountId, error },
-      }).catch((err) => console.error('[notify]', err));
+      }).catch((err) => console.error('[notify]', loggableError(err)));
     }
     this.last = status;
     const patch: Partial<Account> = { status, lastError: error };

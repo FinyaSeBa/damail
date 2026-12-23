@@ -8,6 +8,7 @@ import { isIgnoredSql } from './contacts.js';
 import { currentLocale, intlLocale, L, t } from '../i18n/index.js';
 import { prompt } from './catalog.js';
 import { appUrl, emitEvent } from './notify.js';
+import { errorMessage, loggableError } from '../lib/db-errors.js';
 
 /**
  * 日报 / 周报：统计、重要邮件、待回复、账单都直接用 SQL 算出来，AI 只在这些数据上写一段摘要。
@@ -294,7 +295,7 @@ async function writeSummary(kind: ReportKind, title: string, data: ReportData, o
     return { summary: summary.slice(0, 4000), summaryError: null };
   } catch (err) {
     if (err instanceof AiBudgetExceeded && !opts.notify) throw err;
-    return { summary: null, summaryError: (err as Error).message };
+    return { summary: null, summaryError: errorMessage(err) };
   }
 }
 
@@ -414,7 +415,7 @@ async function checkSchedule() {
       const r = await generateReport(kind, anchor, { notify: true });
       console.log(`[reports] 已生成 ${r.title}`);
     } catch (err) {
-      console.warn(`[reports] 生成${kind === 'daily' ? '日报' : '周报'}失败：`, (err as Error).message);
+      console.warn(`[reports] 生成${kind === 'daily' ? '日报' : '周报'}失败：`, errorMessage(err));
     }
   }
 }
@@ -422,7 +423,7 @@ async function checkSchedule() {
 export function startReports() {
   // 启动后稍等同步跑起来再检查
   setTimeout(() => void checkSchedule().catch(() => {}), 30_000);
-  timer = setInterval(() => void checkSchedule().catch((err) => console.warn('[reports]', err)), 60_000);
+  timer = setInterval(() => void checkSchedule().catch((err) => console.warn('[reports]', loggableError(err))), 60_000);
 }
 
 export function stopReports() {
