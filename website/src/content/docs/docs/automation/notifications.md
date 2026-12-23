@@ -5,7 +5,7 @@ description: Push to Bark, WeCom, DingTalk, Feishu, Telegram, Web Push (UnifiedP
 
 Notification channels push what matters to your phone or team chat: verification codes, important mail, drafts awaiting approval, mailbox connection problems, daily and weekly reports.
 
-Go to **AI → Notification channels**. A channel can be used in two ways:
+Go to **Notifications → Channels** (the navigation bar shows it as **Alerts**). A channel can be used in two ways:
 
 - **Subscribe to events**: pushed automatically when the event happens
 - **Called by rules**: the **Send notification** action in [inbox rules](/docs/automation/rules/)
@@ -96,7 +96,7 @@ A channel with no events ticked is only used by inbox rules.
 - **One push per message per channel**: if several events apply, the most specific wins (verification > important > new mail); a channel already notified by a rule isn't notified again by events
 - **Disabled channels are skipped**: events and inbox rules don't push to them, and nothing is added to the delivery history
 - **Retries**: failed pushes are retried after 30 seconds, 1 minute and 2 minutes — 4 attempts in total
-- **Delivery history**: each channel's delivery history shows every push with its content, status and error
+- **Delivery history**: **Notifications → Delivery log** lists pushes across all channels, filterable by channel, status and event, with content and any error. Each channel also has its own **Delivery history**
 - **Send test**: check that it arrives before saving
 
 ## Suggested setups
