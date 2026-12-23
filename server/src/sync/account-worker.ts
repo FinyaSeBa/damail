@@ -10,7 +10,7 @@ import { ingestMessage } from '../services/ingest.js';
 import { isRecentMessage, onNewMessage } from '../services/pipeline.js';
 import { movedSince, moveMark } from '../lib/moving.js';
 import { createImapClient, describeImapError, fillSpecialUse } from './imap.js';
-import { arrivalPolicy, type SyncPhase, isDefaultSynced, isGmailAllMail, refreshUnread, StatusReporter } from './status.js';
+import { arrivalPolicy, autoSyncFolders, type SyncPhase, isGmailAllMail, newFolderSync, refreshUnread, StatusReporter } from './status.js';
 import { L } from '../i18n/index.js';
 import { isMessageDataError } from '../lib/db-errors.js';
 
@@ -268,6 +268,7 @@ export class AccountWorker {
     const inbox = listed.find((f) => f.specialUse === '\\Inbox' || f.path.toUpperCase() === 'INBOX');
     if (inbox) this.inboxPath = inbox.path;
 
+    const auto = await autoSyncFolders(this.accountId);
     for (const f of listed) {
       await db
         .insert(folders)
@@ -277,7 +278,7 @@ export class AccountWorker {
           name: f.name,
           delimiter: f.delimiter,
           specialUse: f.specialUse ?? null,
-          syncEnabled: isDefaultSynced('imap', f.path, f.specialUse),
+          ...newFolderSync('imap', f, auto),
         })
         .onConflictDoUpdate({
           target: [folders.accountId, folders.path],

@@ -9,7 +9,7 @@ import { isReauthRequired } from '../services/oauth.js';
 import { isRecentMessage, onNewMessage } from '../services/pipeline.js';
 import { movedSince, moveMark } from '../lib/moving.js';
 import { describeGraphError, graphBatch, graphFetch, graphJson, GraphError } from './graph.js';
-import { arrivalPolicy, type SyncPhase, isDefaultSynced, nextUid, StatusReporter } from './status.js';
+import { arrivalPolicy, autoSyncFolders, type SyncPhase, newFolderSync, nextUid, StatusReporter } from './status.js';
 import { isMessageDataError } from '../lib/db-errors.js';
 
 const TRUNCATED_BYTES = 2 * 1024 * 1024;
@@ -177,6 +177,7 @@ export class GraphWorker {
     };
     await walk(`/me/mailFolders?${FOLDER_FIELDS}`, '');
 
+    const auto = await autoSyncFolders(this.accountId);
     for (const f of listed) {
       const specialUse = specialById.get(f.id) ?? null;
       const fields = { path: f.path, name: f.displayName, delimiter: '/', specialUse, remoteId: f.id, totalCount: f.totalItemCount };
@@ -189,7 +190,7 @@ export class GraphWorker {
       if (byId.length) continue;
       await db
         .insert(folders)
-        .values({ accountId: this.accountId, ...fields, syncEnabled: isDefaultSynced('graph', f.path, specialUse) })
+        .values({ accountId: this.accountId, ...fields, ...newFolderSync('graph', { path: f.path, specialUse }, auto) })
         .onConflictDoUpdate({ target: [folders.accountId, folders.path], set: { ...fields, deltaLink: null } });
     }
     // 服务器上已不存在的文件夹，以及改走 Graph 之前 IMAP 留下的文件夹
