@@ -33,12 +33,13 @@
 
 | | |
 |---|---|
-| **邮件** | IMAP IDLE 实时推送、Microsoft Graph、会话归并、跨文件夹去重、中文搜索、富文本写信、发件别名、签名、延迟发送可撤销、定时发送 |
-| **钓鱼邮件检测（测试版）** | 默认使用本地离线规则，可选 AI 辅助判断。风险邮件集中展示，打开风险链接前会要求确认。正常邮件也可能触发提醒。 |
-| **AI** | 邮件分析（分类、优先级、是否需回复、摘要、关键信息提取）、根据邮件推荐自定义标签、自然语言搜索、带引用来源的站内助手、一键翻译、用量与费用统计 |
-| **自动化** | 支持 AI 条件和试运行的收信规则，推送到 Bark / 企业微信 / 钉钉 / 飞书 / Telegram / Webhook，日报周报、邮件统计、等回复追踪与跟进提醒 |
+| **邮件** | IMAP IDLE 实时推送、Microsoft Graph、会话归并、跨文件夹去重、中文搜索、富文本写信、发件别名、签名、延迟发送可撤销、定时发送、汇总所有邮箱的[已归档视图](https://damail.app/zh/docs/mail/#统一收件箱) |
+| **[钓鱼邮件检测（测试版）](https://damail.app/zh/docs/phishing/)** | 默认使用本地离线规则，可选 AI 辅助判断。风险邮件集中展示，打开风险链接前会要求确认。正常邮件也可能触发提醒。 |
+| **AI** | 邮件分析（分类、优先级、是否需回复、摘要、关键信息提取）、根据邮件推荐自定义标签、自然语言搜索、带引用来源的站内助手、一键翻译、用量与费用统计、[每日和每月预算](https://damail.app/zh/docs/ai/usage/#ai-预算) |
+| **自动化** | 支持 AI 条件和试运行的收信规则，推送到 Bark / 企业微信 / 钉钉 / 飞书 / Telegram / Web Push（UnifiedPush）/ Webhook，日报周报、邮件统计、等回复追踪与跟进提醒 |
 | **订阅管理** | 按打开率找出很少打开的订阅邮件，一键退订（RFC 8058），不用打开发件方网站 |
-| **开放接口** | MCP Server（Streamable HTTP）、REST API、按权限划分的 API Key、供 ChatGPT 等客户端使用的 MCP OAuth、HMAC 签名的 Webhook、审计日志 |
+| **安装为应用** | 通过 HTTPS 访问时可以把 DaMail [装到电脑和手机上](https://damail.app/zh/docs/quick-start/#安装为应用pwa)，还可以开启[桌面通知](https://damail.app/zh/docs/quick-start/#桌面通知)，在 DaMail 打开期间提醒收件箱的新邮件 |
+| **开放接口** | MCP Server（Streamable HTTP）、REST API、[CLI 与 Agent Skill](https://damail.app/zh/docs/cli/)、按权限划分的 API Key、供 ChatGPT 等客户端使用的 MCP OAuth、HMAC 签名的 Webhook、审计日志 |
 
 ## 快速开始
 
@@ -122,7 +123,7 @@ claude mcp add --transport http damail https://mail.example.com/mcp \
 | 分类 | 页面 |
 |---|---|
 | 开始 | [介绍](https://damail.app/zh/docs/) · [快速开始](https://damail.app/zh/docs/quick-start/) · [配置](https://damail.app/zh/docs/configuration/) · [代理设置](https://damail.app/zh/docs/proxies/) · [升级](https://damail.app/zh/docs/upgrade/) |
-| 使用 | [接入邮箱](https://damail.app/zh/docs/mailboxes/) · [收发邮件](https://damail.app/zh/docs/mail/) · [订阅管理](https://damail.app/zh/docs/subscriptions/) · [搜索语法](https://damail.app/zh/docs/search/) |
+| 使用 | [接入邮箱](https://damail.app/zh/docs/mailboxes/) · [收发邮件](https://damail.app/zh/docs/mail/) · [钓鱼邮件检测](https://damail.app/zh/docs/phishing/) · [订阅管理](https://damail.app/zh/docs/subscriptions/) · [搜索语法](https://damail.app/zh/docs/search/) |
 | AI 功能 | [模型配置](https://damail.app/zh/docs/ai/models/) · [邮件分析](https://damail.app/zh/docs/ai/analysis/) · [分类与标签](https://damail.app/zh/docs/ai/labels/) · [AI 搜索](https://damail.app/zh/docs/ai/search/) · [AI 助手](https://damail.app/zh/docs/ai/assistant/) · [邮件翻译](https://damail.app/zh/docs/ai/translate/) · [用量与费用](https://damail.app/zh/docs/ai/usage/) |
 | 自动化 | [收信规则](https://damail.app/zh/docs/automation/rules/) · [通知渠道](https://damail.app/zh/docs/automation/notifications/) · [日报周报与统计](https://damail.app/zh/docs/automation/reports/) · [等回复与跟进提醒](https://damail.app/zh/docs/automation/follow-ups/) |
 | 接入 AI Agent | [接入 AI 助手](https://damail.app/zh/docs/assistants/) · [MCP](https://damail.app/zh/docs/mcp/) · [ChatGPT 与 OAuth](https://damail.app/zh/docs/oauth/) · [CLI 与 Agent Skill](https://damail.app/zh/docs/cli/) · [REST API](https://damail.app/zh/docs/rest-api/) |
@@ -144,7 +145,7 @@ flowchart LR
   DB[(PostgreSQL)]
   LLM[模型服务商<br/>或本地模型]
   Agents[Claude · ChatGPT · Cursor]
-  Notify[Bark · 企业微信 · 钉钉<br/>飞书 · Telegram · Webhook]
+  Notify[Bark · 企业微信 · 钉钉<br/>飞书 · Telegram · Web Push · Webhook]
 
   IMAP <--> Sync
   Graph <--> Sync
