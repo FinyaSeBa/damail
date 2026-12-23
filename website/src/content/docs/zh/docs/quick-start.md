@@ -126,6 +126,8 @@ location / {
 
 需要 Android 12 或更高版本。可以从 [GitHub Releases](https://github.com/linusxiong/DaMail_Android/releases)、Obtainium 或它的 F-Droid 仓库安装，然后填写实例地址，用 DaMail 账号登录。
 
+应用使用 DaMail 账号密码登录，拥有和网页版相同的权限，请确认信任后再安装。手机丢失时，请在网页上修改密码，让它下线，并在「通知 → 通知渠道」里删除它的渠道，避免它继续收到通知。
+
 DaMail v0.7.0 及以上版本支持通过 Web Push 向它实时推送新邮件通知，应用在后台时也能收到：
 
 1. 在手机上安装一个 [UnifiedPush](https://unifiedpush.org/) 分发器：有 Google Play 服务的手机用 [gCompat-UP](https://codeberg.org/UnifiedPush/fcm-distributor)，[ntfy](https://ntfy.sh/) 则在任何手机上都能用

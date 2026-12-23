@@ -126,6 +126,8 @@ Local development also works over `http://localhost` or `http://127.0.0.1`. Acce
 
 It needs Android 12 or later. Install it from [GitHub Releases](https://github.com/linusxiong/DaMail_Android/releases), Obtainium or its F-Droid repository, then sign in with the address of your instance and your DaMail account.
 
+The app signs in with your DaMail password and gets the same access as the web app, so install it only if you trust it. If you lose the phone, change your password in the web app to sign it out, and delete its channel under **Notifications → Channels** so that it stops receiving notifications.
+
 With DaMail v0.7.0 or later, the app can receive new mail notifications in real time over Web Push, even when it is in the background:
 
 1. Install a [UnifiedPush](https://unifiedpush.org/) distributor on your phone: [gCompat-UP](https://codeberg.org/UnifiedPush/fcm-distributor) if it has Google Play services, or [ntfy](https://ntfy.sh/) on any phone
