@@ -2,6 +2,7 @@ import { and, eq, lt, sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { jobs } from '../db/schema.js';
 import { L } from '../i18n/index.js';
+import { errorMessage } from '../lib/db-errors.js';
 
 type Handler = (payload: Record<string, unknown>, ctx: { attempt: number; lastAttempt: boolean }) => Promise<Record<string, unknown> | void>;
 
@@ -46,7 +47,7 @@ async function runOne(job: typeof jobs.$inferSelect) {
       .set({ status: 'done', result: result ?? null, error: null, finishedAt: new Date() })
       .where(eq(jobs.id, job.id));
   } catch (err) {
-    const message = (err as Error).message || String(err);
+    const message = errorMessage(err);
     if (err instanceof DeferredError) {
       // 推迟后重新排队，领取时加上的那次尝试退回去；加一点随机，避免同时堆回来
       await db

@@ -7,6 +7,7 @@ import { ActionError } from '../services/actions.js';
 import { ANALYTICS_RANGES, getAnalytics, type AnalyticsRange } from '../services/analytics.js';
 import { deleteReport, generateReport, getReport, getReportSettings, listReports, saveReportSettings } from '../services/reports.js';
 import { L } from '../i18n/index.js';
+import { errorMessage } from '../lib/db-errors.js';
 
 const kindParam = z.enum(['daily', 'weekly']).optional();
 
@@ -68,7 +69,7 @@ export const reportsAdminRoutes = new Hono<AppEnv>()
       }));
     } catch (err) {
       if (err instanceof AiBudgetExceeded) throw err;
-      throw new ActionError((err as Error).message);
+      throw new ActionError(errorMessage(err));
     }
   })
   .delete('/reports/:id', async (c) => {

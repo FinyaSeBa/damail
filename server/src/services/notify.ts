@@ -5,6 +5,7 @@ import { config } from '../config.js';
 import { db } from '../db/index.js';
 import { channels, type Channel, type Draft } from '../db/schema.js';
 import { L } from '../i18n/index.js';
+import { loggableError } from '../lib/db-errors.js';
 import { decryptSecret, encryptSecret } from '../lib/crypto.js';
 import { OutboundError, safeRequest, type SafeResponse } from '../lib/safe-fetch.js';
 import { enqueue, registerJob, RetryableError } from './jobs.js';
@@ -320,5 +321,5 @@ export function emitDraftEvent(event: keyof ReturnType<typeof DRAFT_TITLE>, d: D
     body: lines.join('\n'),
     url: appUrl('/outbox'),
     data: { draftId: d.id, accountId: d.accountId, status: d.status, source: d.source, subject: d.subject, to: d.to },
-  }).catch((err) => console.error('[notify]', err));
+  }).catch((err) => console.error('[notify]', loggableError(err)));
 }

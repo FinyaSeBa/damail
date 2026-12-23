@@ -10,6 +10,7 @@ import { restoreMessageContent } from './ingest.js';
 import { accountCredentials } from './oauth.js';
 import { proxyUrlById } from './proxy.js';
 import { ensureSecurity } from './security.js';
+import { errorMessage } from '../lib/db-errors.js';
 
 const pending = new Map<number, Promise<Message>>();
 
@@ -36,7 +37,7 @@ async function restore(message: Message): Promise<Message> {
   try {
     await ensureSecurity(restored);
   } catch (err) {
-    console.warn(`[security] 邮件 ${restored.id} 补齐正文后重算安全检测失败`, (err as Error).message);
+    console.warn(`[security] 邮件 ${restored.id} 补齐正文后重算安全检测失败`, errorMessage(err));
   }
   return restored;
 }

@@ -15,6 +15,7 @@ import {
   type Rule,
 } from '../db/schema.js';
 import { L } from '../i18n/index.js';
+import { errorMessage } from '../lib/db-errors.js';
 import { audit } from '../lib/audit.js';
 import { bus } from '../lib/events.js';
 import { moveMessages, setFlags } from './actions.js';
@@ -239,7 +240,7 @@ async function runActions(
       }
       done.push(a.type);
     } catch (err) {
-      done.push(`${a.type}:失败(${(err as Error).message})`);
+      done.push(`${a.type}:失败(${errorMessage(err)})`);
     }
   }
   return done;
@@ -265,7 +266,7 @@ async function processMessage(m: Message, payload: Record<string, unknown>, last
   try {
     ruleSecurity = await ensureSecurity(m);
   } catch (err) {
-    console.warn(`[security] 邮件 ${m.id} 流水线安全检测失败，按安全处理`, (err as Error).message);
+    console.warn(`[security] 邮件 ${m.id} 流水线安全检测失败，按安全处理`, errorMessage(err));
   }
 
   // 1. AI 分析（入库保留原始摘要，读取、规则和通知时按当前安全等级实时降级，避免误报后不可恢复）
@@ -291,7 +292,7 @@ async function processMessage(m: Message, payload: Record<string, unknown>, last
       try {
         facts = await aiSecurityFacts(m);
       } catch (err) {
-        console.warn(`[security] 邮件 ${m.id} 获取 AI 安全事实失败`, (err as Error).message);
+        console.warn(`[security] 邮件 ${m.id} 获取 AI 安全事实失败`, errorMessage(err));
       }
       const budgetConfirmed = payload.analyzeOnly === true && payload.budgetConfirmed === true;
       const out = await classifyMessage(m, { ...ai, budgetConfirmed }, await promptLabels(), { securityFacts: facts });
@@ -320,14 +321,14 @@ async function processMessage(m: Message, payload: Record<string, unknown>, last
       // AI 排队已满这类「暂时没空」的错误总是交给任务队列推迟，不算失败
       if (err instanceof DeferredError || (err instanceof RetryableError && !lastAttempt)) throw err;
       if (err instanceof AiBudgetExceeded) result.ai = 'budget_paused';
-      else result.aiError = (err as Error).message;
+      else result.aiError = errorMessage(err);
     }
   }
   let security: ResolvedSecurity = { ...SAFE_REPORT, source: 'rules' };
   try {
     security = await resolveFor(ruleSecurity, insight?.phishing);
   } catch (err) {
-    console.warn(`[security] 邮件 ${m.id} 合并安全等级失败，按安全处理`, (err as Error).message);
+    console.warn(`[security] 邮件 ${m.id} 合并安全等级失败，按安全处理`, errorMessage(err));
   }
   if (security.verdict !== 'safe') result.security = security.verdict;
   if (security.verdict !== 'safe' || security.source !== 'rules') result.securitySource = security.source;

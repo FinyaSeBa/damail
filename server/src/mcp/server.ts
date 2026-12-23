@@ -23,6 +23,7 @@ import {
   testRule,
   updateRule,
 } from '../services/rules.js';
+import { errorMessage } from '../lib/db-errors.js';
 import { audit, auditToolCall } from '../lib/audit.js';
 import { MAX_QUERY_CONDITIONS, MAX_QUERY_LENGTH, queryTooLong } from '../lib/search-query.js';
 import { moveMessages, setFlags, setReplyDismissed } from '../services/actions.js';
@@ -147,7 +148,7 @@ async function attempt<T>(fn: () => Promise<T>) {
       const hint = L('请先征得用户明确同意，再仅为本次调用传入 confirm_budget=true。', 'Ask the user for explicit approval before retrying with confirm_budget=true for this call only.');
       return error(`ai_budget_exceeded: ${err.message} ${hint}`);
     }
-    return error((err as Error).message);
+    return error(errorMessage(err));
   }
 }
 
@@ -283,7 +284,7 @@ function guardTools(server: McpServer, auth: AuthContext) {
             record(res?.isError ? { error: res.content?.find((x) => x.type === 'text')?.text, status: 400 } : { status: 200 });
             return res;
           } catch (err) {
-            record({ error: (err as Error).message, status: 500 });
+            record({ error: errorMessage(err), status: 500 });
             throw err;
           }
         });

@@ -3,6 +3,7 @@ import { streamSSE } from 'hono/streaming';
 import { z } from 'zod';
 import { actorOf, readSession, requireAuth, requireScope, type AppEnv } from '../auth/index.js';
 import { config } from '../config.js';
+import { errorMessage } from '../lib/db-errors.js';
 import { audit, skipRequestAudit } from '../lib/audit.js';
 import { ActionError, deleteMessages, moveMessages, setFlags, setReplyDismissed, threadMessageIds } from '../services/actions.js';
 import { clearFollowUp, setFollowUp } from '../services/followups.js';
@@ -199,7 +200,7 @@ export const v1Routes = new Hono<AppEnv>()
       return c.json(await semanticSearch(c.var.auth.scope, q, { limit, budgetConfirmed: c.req.header('X-DaMail-AI-Budget') === 'confirm' }));
     } catch (err) {
       if (err instanceof ActionError || err instanceof AiBudgetExceeded) throw err;
-      throw new ActionError(L(`AI 搜索失败：${(err as Error).message}`, `AI search failed: ${(err as Error).message}`));
+      throw new ActionError(L(`AI 搜索失败：${errorMessage(err)}`, `AI search failed: ${errorMessage(err)}`));
     }
   })
   .get('/messages/:id', async (c) => {

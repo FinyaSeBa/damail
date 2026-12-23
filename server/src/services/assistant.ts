@@ -16,6 +16,7 @@ import { costOf, recordAiRequest, setAnthropicUsage, setOpenAIResponsesUsage, se
 type AssistantConfig = Awaited<ReturnType<typeof getAssistantAiConfig>> & { session: string };
 import { ANALYTICS_RANGES, getAnalytics, type AnalyticsRange } from './analytics.js';
 import { createDraft, deleteDraft, listDrafts, submitDraft } from './drafts.js';
+import { errorMessage } from '../lib/db-errors.js';
 import { MAX_QUERY_CONDITIONS, MAX_QUERY_LENGTH, queryTooLong } from '../lib/search-query.js';
 import { getMessage, getStats, getThread, listAccountsWithStats, searchMessages, type MessageDetail } from './mail.js';
 import { TZ, latestReport } from './reports.js';
@@ -344,7 +345,7 @@ async function execTool(auth: AuthContext, id: string, name: string, input: unkn
     return { ok: true, content: JSON.stringify(out.data) };
   } catch (err) {
     const message =
-      err instanceof z.ZodError ? L(`参数不对：${err.issues[0]?.message}`, `Invalid arguments: ${err.issues[0]?.message}`) : (err as Error).message;
+      err instanceof z.ZodError ? L(`参数不对：${err.issues[0]?.message}`, `Invalid arguments: ${err.issues[0]?.message}`) : errorMessage(err);
     emit({ type: 'tool_done', id, ok: false, summary: message });
     return { ok: false, content: JSON.stringify({ error: message }) };
   }

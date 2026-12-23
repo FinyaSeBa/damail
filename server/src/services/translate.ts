@@ -12,6 +12,7 @@ import { checkAiBudget } from './ai-budget.js';
 import { ActionError } from './actions.js';
 import { generateJson, getAiSettings, getTranslateAiConfig } from './ai.js';
 import { inScope, type Scope } from './mail.js';
+import { errorMessage } from '../lib/db-errors.js';
 
 type TranslateConfig = Awaited<ReturnType<typeof getTranslateAiConfig>>;
 
@@ -53,7 +54,7 @@ async function run<T>(fn: () => Promise<T>) {
   try {
     return await fn();
   } catch (err) {
-    throw new ActionError(L(`翻译失败：${(err as Error).message}`, `Translation failed: ${(err as Error).message}`));
+    throw new ActionError(L(`翻译失败：${errorMessage(err)}`, `Translation failed: ${errorMessage(err)}`));
   }
 }
 

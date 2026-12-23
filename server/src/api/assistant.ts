@@ -8,6 +8,7 @@ import { EFFORTS, getAiSettings, getAssistantAiConfig } from '../services/ai.js'
 import { checkAiBudget } from '../services/ai-budget.js';
 import { runAssistant, type AssistantEvent } from '../services/assistant.js';
 import { getThreadSubject } from '../services/mail.js';
+import { errorMessage } from '../lib/db-errors.js';
 import {
   createConversation,
   deleteConversation,
@@ -110,7 +111,7 @@ export const assistantRoutes = new Hono<AppEnv>()
               await renameConversation(userId, conv.id, title);
               write({ type: 'title', id: conv.id, title });
             })
-            .catch((err) => console.warn('[assistant] 生成标题失败', (err as Error).message))
+            .catch((err) => console.warn('[assistant] 生成标题失败', errorMessage(err)))
         : Promise.resolve();
 
       // 服务端自己拼出完整回答，结束时存库
@@ -145,7 +146,7 @@ export const assistantRoutes = new Hono<AppEnv>()
         await runAssistant(auth, history, emit, ac.signal, { channelId, model, effort }, { conversationId: conv.id });
       } catch (err) {
         if (!ac.signal.aborted) {
-          reply.error = (err as Error).message;
+          reply.error = errorMessage(err);
           write({ type: 'error', message: reply.error });
         }
       }

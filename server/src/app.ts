@@ -17,6 +17,7 @@ import { oauthAdminRoutes, oauthRoutes } from './api/oauth.js';
 import { v1Routes } from './api/v1.js';
 import { config } from './config.js';
 import { L, localeMiddleware, t } from './i18n/index.js';
+import { errorMessage, loggableError } from './lib/db-errors.js';
 import { auditRequests } from './lib/audit.js';
 import { mcpRoutes } from './mcp/server.js';
 import { mcpOAuthAdminRoutes } from './api/mcp-oauth-admin.js';
@@ -102,8 +103,8 @@ export function createApp() {
     // IMAP 写操作失败（服务器拒绝、断线等）
     if ((err as { responseText?: string }).responseText || (err as { code?: string }).code?.startsWith?.('E'))
       return c.json({ error: t().common.mailServerFailed(describeImapError(err)) }, 502);
-    console.error('[http]', err);
-    return c.json({ error: err.message || 'internal error' }, 500);
+    console.error('[http]', loggableError(err));
+    return c.json({ error: errorMessage(err) }, 500);
   });
 
   // 生产环境由后端直接托管前端静态文件（SPA 回退到 index.html）

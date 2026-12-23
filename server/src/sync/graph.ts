@@ -4,6 +4,7 @@ import { accounts, type Account } from '../db/schema.js';
 import { accountCredentials, OAuthRefreshError } from '../services/oauth.js';
 import { fetchVia, proxyUrlById } from '../services/proxy.js';
 import { L } from '../i18n/index.js';
+import { describeDbError } from '../lib/db-errors.js';
 
 const BASE = 'https://graph.microsoft.com/v1.0';
 // 邮件移动文件夹后 ID 不变，本地记录可以原地改写
@@ -115,6 +116,8 @@ export function describeGraphError(err: unknown): string {
     if (err.status === 403) return L('没有访问邮箱的权限：请重新授权并同意读写邮件、发送邮件的权限', 'No permission to access the mailbox: authorize again and accept the read/write and send mail permissions');
     return L(`微软 Graph 接口出错：${err.message}`, `Microsoft Graph error: ${err.message}`);
   }
+  const dbError = describeDbError(err);
+  if (dbError) return dbError;
   const e = err as Error & { code?: string; cause?: { code?: string } };
   const code = e?.code ?? e?.cause?.code;
   if (e?.name === 'TimeoutError' || code === 'ETIMEDOUT' || code === 'UND_ERR_CONNECT_TIMEOUT')

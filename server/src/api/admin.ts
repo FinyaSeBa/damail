@@ -7,6 +7,7 @@ import { toolCatalog } from '../mcp/server.js';
 import { db } from '../db/index.js';
 import { accounts, apiKeys, folders, proxies, type SendAlias } from '../db/schema.js';
 import { decryptSecret, encryptSecret, generateApiKey, sha256 } from '../lib/crypto.js';
+import { errorMessage } from '../lib/db-errors.js';
 import { syncEngine } from '../sync/engine.js';
 import { describeGraphError, graphJson } from '../sync/graph.js';
 import { testImapConnection } from '../sync/imap.js';
@@ -184,7 +185,7 @@ export const adminRoutes = new Hono<AppEnv>()
         try {
           creds = await accountCredentials(existing);
         } catch (err) {
-          return c.json({ ok: false, error: (err as Error).message });
+          return c.json({ ok: false, error: errorMessage(err) });
         }
       }
     }

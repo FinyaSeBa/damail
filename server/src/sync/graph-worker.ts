@@ -10,7 +10,7 @@ import { isRecentMessage, onNewMessage } from '../services/pipeline.js';
 import { movedSince, moveMark } from '../lib/moving.js';
 import { describeGraphError, graphBatch, graphFetch, graphJson, GraphError } from './graph.js';
 import { arrivalPolicy, autoSyncFolders, type SyncPhase, newFolderSync, nextUid, StatusReporter } from './status.js';
-import { isMessageDataError } from '../lib/db-errors.js';
+import { errorMessage, isMessageDataError } from '../lib/db-errors.js';
 
 const TRUNCATED_BYTES = 2 * 1024 * 1024;
 // Graph 没有 IDLE，收件箱和垃圾邮件靠轮询（验证码常被误判进垃圾邮件，不能等 pollInterval）；其他文件夹按 pollInterval
@@ -287,7 +287,7 @@ export class GraphWorker {
           });
         } catch (err) {
           if (!isMessageDataError(err)) throw err;
-          console.warn(`[graph:${this.accountId}] ${folder.path} ${item.id} 邮件数据无法入库，已跳过：`, (err as Error).message);
+          console.warn(`[graph:${this.accountId}] ${folder.path} ${item.id} 邮件数据无法入库，已跳过：`, errorMessage(err));
           continue;
         }
         newInPage++;

@@ -12,7 +12,7 @@ import { movedSince, moveMark } from '../lib/moving.js';
 import { createImapClient, describeImapError, fillSpecialUse } from './imap.js';
 import { arrivalPolicy, autoSyncFolders, type SyncPhase, isGmailAllMail, newFolderSync, refreshUnread, StatusReporter } from './status.js';
 import { L } from '../i18n/index.js';
-import { isMessageDataError } from '../lib/db-errors.js';
+import { errorMessage, isMessageDataError } from '../lib/db-errors.js';
 
 const BATCH = 25;
 const TRUNCATED_BYTES = 2 * 1024 * 1024;
@@ -486,7 +486,7 @@ export class AccountWorker {
           });
         } catch (err) {
           if (!isMessageDataError(err)) throw err;
-          console.warn(`[sync:${this.accountId}] ${folder.path} uid=${msg.uid} 邮件数据无法入库，已跳过：`, (err as Error).message);
+          console.warn(`[sync:${this.accountId}] ${folder.path} uid=${msg.uid} 邮件数据无法入库，已跳过：`, errorMessage(err));
           continue;
         }
         if (notify && row.inserted && !row.seen && isRecentMessage(row.date)) incoming.push(row);
