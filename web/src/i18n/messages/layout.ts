@@ -46,6 +46,8 @@ const zh = {
     folderOffTitle: (name: string) => `「${name}」没有开启同步`,
     folderOffDesc: '开启后会下载这个文件夹里的邮件。早于历史同步范围的邮件不会下载，范围可以在邮箱设置里调整。',
     folderOffEnable: '开启同步',
+    collapseFolder: (name: string) => `收起「${name}」`,
+    expandFolder: (name: string) => `展开「${name}」`,
   },
   ai: {
     analysis: '智能分析',
@@ -167,6 +169,8 @@ const en: typeof zh = {
     folderOffTitle: (name: string) => `Sync is off for “${name}”`,
     folderOffDesc: 'Turning it on downloads the mail in this folder. Mail older than the history range is not downloaded; you can change the range in the account settings.',
     folderOffEnable: 'Turn on sync',
+    collapseFolder: (name: string) => `Collapse “${name}”`,
+    expandFolder: (name: string) => `Expand “${name}”`,
   },
   ai: {
     analysis: 'Analysis',

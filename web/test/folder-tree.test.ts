@@ -55,6 +55,16 @@ test('展开时保留符合条件的文件夹和它们的上级', () => {
   assert.deepEqual(rows.map((r) => [r.node.name, r.depth]), [['A', 0], ['a', 1]]);
 });
 
+test('收起上级后不列出下级，并记下看不到的文件夹', () => {
+  const tree = build([folder('A'), folder('A/a'), folder('A/a/x'), folder('A/off'), folder('Other/b'), folder('C')]);
+  const rows = (...collapsed: string[]) =>
+    flattenFolderTree(tree, (f) => f.name !== 'off', (n) => collapsed.includes(n.key)).map((r) => [r.node.key, r.expandable, r.hidden.map((f) => f.path)]);
+  assert.deepEqual(rows(), [['A', true, []], ['A/a', true, []], ['A/a/x', false, []], ['C', false, []], ['Other', true, []], ['Other/b', false, []]]);
+  // 里外两层都收起时，外层也要算上里层看不到的；没有下级的收起无效
+  assert.deepEqual(rows('A', 'A/a', 'Other', 'C'), [['A', true, ['A/a', 'A/a/x']], ['C', false, []], ['Other', true, ['Other/b']]]);
+  assert.deepEqual(rows('A/a')[1], ['A/a', true, ['A/a/x']]);
+});
+
 test('汇总文件夹包括 Gmail 没有标明用途的「重要」', () => {
   const list = [folder('[Gmail]/All', { specialUse: '\\All' }), folder('Starred', { specialUse: '\\Flagged' }), folder('[Gmail]/Important'), folder('[Gmail]/Sent', { specialUse: '\\Sent' }), folder('Important')];
   assert.deepEqual(list.map(isAggregateFolder), [true, true, true, false, false]);

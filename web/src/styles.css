@@ -3843,8 +3843,38 @@ a.app-logo:focus-visible {
 .app-nav.ant-menu .ant-menu-item-selected .ant-menu-item-icon {
   color: var(--ant-color-primary);
 }
-.app-nav.ant-menu .nav-folder-parent.ant-menu-item-disabled {
-  cursor: default;
+.nav-folder-icon {
+  position: relative;
+}
+/* 箭头放在图标左边的缩进里，不占名称的宽度 */
+.nav-folder-toggle {
+  position: absolute;
+  inset-inline-end: calc(100% + 2px);
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--mh-nav-icon);
+  cursor: pointer;
+}
+.app-nav.ant-menu .nav-folder-toggle .anticon {
+  font-size: 10px;
+}
+.nav-folder-toggle:hover {
+  background: var(--mh-nav-active);
+}
+@media (pointer: coarse) {
+  .nav-folder-toggle {
+    width: 30px;
+    height: 30px;
+  }
 }
 .folder-heading-row > td.ant-table-cell {
   background: var(--ant-color-fill-quaternary);

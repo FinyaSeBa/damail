@@ -82,11 +82,23 @@ export function buildFolderTree<T extends FolderSource>(list: readonly T[], { la
   return sort(roots);
 }
 
-/** 展开成带层级的列表。只保留符合条件的文件夹，以及通向它们的上级 */
-export function flattenFolderTree<T>(tree: readonly FolderNode<T>[], keep: (f: T) => boolean = () => true, depth = 0): { node: FolderNode<T>; depth: number }[] {
+/** expandable 表示有下级可以收起；hidden 是收起后看不到的下级文件夹 */
+export type FolderTreeRow<T> = { node: FolderNode<T>; depth: number; expandable: boolean; hidden: T[] };
+
+/** 展开成带层级的列表。只保留符合条件的文件夹，以及通向它们的上级；收起的上级不列出下级 */
+export function flattenFolderTree<T>(
+  tree: readonly FolderNode<T>[],
+  keep: (f: T) => boolean = () => true,
+  isCollapsed: (n: FolderNode<T>) => boolean = () => false,
+  depth = 0,
+): FolderTreeRow<T>[] {
   return tree.flatMap((node) => {
-    const children = flattenFolderTree(node.children, keep, depth + 1);
-    return children.length || (node.folder && keep(node.folder)) ? [{ node, depth }, ...children] : [];
+    const children = flattenFolderTree(node.children, keep, isCollapsed, depth + 1);
+    const expandable = children.length > 0;
+    if (!expandable && !(node.folder && keep(node.folder))) return [];
+    if (!expandable || !isCollapsed(node)) return [{ node, depth, expandable, hidden: [] }, ...children];
+    const hidden = children.flatMap((c) => [...(c.node.folder && keep(c.node.folder) ? [c.node.folder] : []), ...c.hidden]);
+    return [{ node, depth, expandable, hidden }];
   });
 }
 
