@@ -9,7 +9,7 @@
 DaMail is a self-hosted mail hub. It syncs every mailbox you own into one place and adds AI triage and automation.<br />
 AI agents get scoped, auditable access to it through MCP and a REST API.
 
-<sub>The name sounds like <i>dame</i> (だめ), Japanese for “nope”: no agent sends a single email without your OK, given per email or by granting it <code>send</code>.</sub>
+<sub>“Da” is Chinese for “big” (大): DaMail is one big mailbox for all your mail.</sub>
 
 [![Release](https://img.shields.io/github/v/release/gopkg-dev/damail?sort=semver&color=1677ff)](https://github.com/gopkg-dev/damail/releases)
 [![Build](https://img.shields.io/github/actions/workflow/status/gopkg-dev/damail/release.yml?label=build)](https://github.com/gopkg-dev/damail/actions/workflows/release.yml)
