@@ -308,8 +308,13 @@ export type RiskFilter = 'risky' | 'dangerous' | 'suspicious';
  * SQL：按检测方式算出的最终等级（safe / suspicious / dangerous，没检测过是 NULL），和 resolveSecurity 的口径一致。
  * messageId、phishing 是外层查询里邮件 id 和 message_insights.phishing 的列
  */
-export function riskVerdictSql(mode: SecurityMode, messageId: SQL, phishing: SQL): SQL {
-  const rules = sql`(SELECT ms.verdict FROM message_security ms WHERE ms.message_id = ${messageId})`;
+export function riskVerdictSql(
+  mode: SecurityMode,
+  messageId: SQL,
+  phishing: SQL,
+  // 规则结果：默认按邮件 id 子查询；扫全表的统计改成传 LEFT JOIN 出来的列，不用每行查一次
+  rules: SQL = sql`(SELECT ms.verdict FROM message_security ms WHERE ms.message_id = ${messageId})`,
+): SQL {
   const ai = sql`(${phishing}->>'verdict')`;
   if (mode === 'rules') return rules;
   if (mode === 'ai') return sql`coalesce(${ai}, ${rules})`;
@@ -319,8 +324,8 @@ export function riskVerdictSql(mode: SecurityMode, messageId: SQL, phishing: SQL
     ELSE CASE WHEN ${ai} IN ('suspicious', 'dangerous') THEN 'suspicious' ELSE coalesce(${rules}, ${ai}) END END)`;
 }
 
-export function riskCondSql(mode: SecurityMode, filter: RiskFilter, messageId: SQL, phishing: SQL): SQL {
-  const verdict = riskVerdictSql(mode, messageId, phishing);
+export function riskCondSql(mode: SecurityMode, filter: RiskFilter, messageId: SQL, phishing: SQL, rules?: SQL): SQL {
+  const verdict = riskVerdictSql(mode, messageId, phishing, rules);
   return filter === 'risky' ? sql`${verdict} IN ('suspicious', 'dangerous')` : sql`${verdict} = ${filter}`;
 }
 

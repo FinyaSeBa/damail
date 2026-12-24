@@ -27,6 +27,7 @@ import { CATEGORY_META } from '../components/Insight';
 import { BarList, ColumnChart, StatTile, useChartColors } from '../components/charts';
 import { shortDate } from '../lib/format';
 import { EmptyBlock } from '../components/EmptyBlock';
+import { Summary } from '../components/Summary';
 import { useIsCompact } from '../hooks/viewport';
 import { Tooltip } from '../components/Tooltip';
 
@@ -398,22 +399,6 @@ function ReportDetail({ id, onBack }: { id: number; onBack?: () => void }) {
       </Typography.Paragraph>
       </div>
     </>
-  );
-}
-
-export function Summary({ text }: { text: string }) {
-  const lines = text
-    .split('\n')
-    .map((l) => l.trim())
-    .filter(Boolean);
-  const bullets = lines.every((l) => /^[-*•]\s/.test(l));
-  if (!bullets) return <Typography.Paragraph style={{ whiteSpace: 'pre-wrap', margin: 0 }}>{text}</Typography.Paragraph>;
-  return (
-    <ul style={{ margin: 0, paddingInlineStart: 20, lineHeight: 1.8 }}>
-      {lines.map((l, i) => (
-        <li key={i}>{l.replace(/^[-*•]\s+/, '')}</li>
-      ))}
-    </ul>
   );
 }
 

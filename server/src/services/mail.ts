@@ -10,6 +10,8 @@ import { unsubscribeInfoFor } from './subscriptions.js';
 import { translationsFor } from './translate.js';
 import { labelsForMessages, labelsForThreads } from './labels.js';
 import { guardInsight, riskCondSql, risksFor, securityFor, securityMode, type RiskFilter } from './security.js';
+import { cached } from '../lib/data-cache.js';
+import { contactIndex, type ContactEntry } from '../lib/contact-index.js';
 import { L } from '../i18n/index.js';
 import { completeMessage } from './message-source.js';
 import { accountOrder } from './account-order.js';
@@ -167,7 +169,7 @@ export async function unreadMessageIds(opts: Omit<ListOptions, 'cursor' | 'limit
     JOIN ${accounts} ON ${accounts.id} = ${messages.accountId}
     LEFT JOIN ${messageInsights} ON ${messageInsights.messageId} = ${messages.id}
     ${whereSql(conds)}
-    ORDER BY ${messages.date} DESC
+    ORDER BY ${messages.date} DESC NULLS LAST
     LIMIT ${max}
   `));
   return result.rows.map((r) => Number(r.id));
@@ -191,10 +193,13 @@ export async function listThreads(opts: ListOptions & { group?: 'thread' | 'mess
   const limit = clampLimit(opts.limit);
   const cursor = decodeCursor(opts.cursor);
   const conds = await buildFilters(opts);
-  // 有关键词时走全文索引，先找出全部匹配再分组；其他情况从新到旧分批取，不用每次都给全部邮件分组
+  // 匹配少的关键词走全文索引，找出全部匹配再分组；匹配多的（常见词）和其他列表一样从新到旧分批取，
+  // 不用给几万封匹配邮件全部分组。两种取法结果相同
   const byKeyword = parseSearchQuery(opts.q).terms.length > 0;
-  const rows = await runSearch(Boolean(opts.q), (conn) =>
-    byKeyword ? groupThreads(conn, opts, conds, { cursor, limit: limit + 1 }) : recentThreads(conn, opts, conds, cursor, limit + 1),
+  const rows = await runSearch(Boolean(opts.q), async (conn) =>
+    byKeyword && !(await matchesAtLeast(conn, conds, DENSE_MATCHES))
+      ? groupThreads(conn, opts, conds, { cursor, limit: limit + 1 })
+      : recentThreads(conn, opts, conds, cursor, limit + 1),
   );
 
   const page = rows.slice(0, limit);
@@ -215,6 +220,16 @@ const matchedFrom = sql`FROM ${messages}
       JOIN ${folders} ON ${folders.id} = ${messages.folderId}
       JOIN ${accounts} ON ${accounts.id} = ${messages.accountId}
       LEFT JOIN ${messageInsights} ON ${messageInsights.messageId} = ${messages.id}`;
+
+const DENSE_MATCHES = 2000;
+
+/** 匹配的邮件是否至少有 n 封；数到 n 就停 */
+async function matchesAtLeast(conn: Conn, conds: SQL[], n: number) {
+  const { rows } = await conn.execute<{ n: number }>(sql`
+    SELECT count(*)::int AS n FROM (SELECT 1 ${matchedFrom} ${whereSql(conds)} LIMIT ${n}) probe
+  `);
+  return rows[0]!.n >= n;
+}
 
 /**
  * 从 cursor 往前取最近的 want 个会话。按时间倒序一批批取匹配的邮件：最新一封落在这一批里的会话，这一批里一定都有，
@@ -432,7 +447,7 @@ async function hydrateThreads(rows: { thread_id: string; last_date: Date; latest
 async function messagePage(opts: ListOptions, limit: number) {
   const cursor = decodeCursor(opts.cursor);
   const conds = await buildFilters(opts);
-  if (cursor) conds.push(sql`(${messages.date}, ${messages.id}) < (${cursor.date}::timestamptz, ${cursor.id})`);
+  if (cursor) conds.push(sql`${messages.date} <= ${cursor.date}::timestamptz`, sql`(${messages.date}, ${messages.id}) < (${cursor.date}::timestamptz, ${cursor.id})`);
 
   const rows = await runSearch(Boolean(opts.q), (conn) => conn
     .select({
@@ -566,9 +581,9 @@ export async function searchMessages(opts: ListOptions & { dedupe?: boolean; inc
     const byId = new Map(found.map((r) => [r.id, r]));
     rows = groups.map((g) => ({ ...byId.get(Number(g.id))!, seen: g.seen, flagged: g.flagged, copies: g.copies.slice(1) }));
   } else {
-    if (cursor) conds.push(sql`(${messages.date}, ${messages.id}) < (${cursor.date}::timestamptz, ${cursor.id}::bigint)`);
+    if (cursor) conds.push(sql`${messages.date} <= ${cursor.date}::timestamptz`, sql`(${messages.date}, ${messages.id}) < (${cursor.date}::timestamptz, ${cursor.id}::bigint)`);
     const found = await runSearch(Boolean(opts.q), (conn) =>
-      select(conn).where(and(...conds)).orderBy(sql`${messages.date} DESC, ${messages.id} DESC`).limit(limit + 1),
+      select(conn).where(and(...conds)).orderBy(sql`${messages.date} DESC NULLS LAST, ${messages.id} DESC`).limit(limit + 1),
     );
     hasMore = found.length > limit;
     rows = found.slice(0, limit);
@@ -822,8 +837,21 @@ export async function getRaw(scope: Scope, messageId: number) {
   return readRaw(msg.rawPath);
 }
 
+/** 统计类结果的最长缓存时间；有写入时立即失效（lib/data-cache.ts） */
+const STATS_TTL_MS = 30_000;
+
 export async function listAccountsWithStats(scope: Scope, userId?: number) {
-  const rows = await db
+  const rows = await cached(`accounts|${userId ?? ''}`, STATS_TTL_MS, () => queryAccountsWithStats(userId));
+  return structuredClone(rows.filter((r) => inScope(scope, r.id)));
+}
+
+async function queryAccountsWithStats(userId?: number) {
+  const counts = db
+    .select({ accountId: messages.accountId, n: sql<number>`count(*)::int`.as('n') })
+    .from(messages)
+    .groupBy(messages.accountId)
+    .as('message_counts');
+  return db
     .select({
       id: accounts.id,
       name: accounts.name,
@@ -841,15 +869,30 @@ export async function listAccountsWithStats(scope: Scope, userId?: number) {
         SELECT sum(f.unread_count) FROM folders f
         WHERE f.account_id = "accounts"."id" AND (f.special_use = '\\Inbox' OR upper(f.path) = 'INBOX')
       ), 0)::int`,
-      messageCount: sql<number>`(SELECT count(*) FROM messages mm WHERE mm.account_id = "accounts"."id")::int`,
+      messageCount: sql<number>`coalesce(${counts.n}, 0)`.mapWith(Number),
     })
     .from(accounts)
+    .leftJoin(counts, eq(counts.accountId, accounts.id))
     .orderBy(...accountOrder(userId));
-  return rows.filter((r) => inScope(scope, r.id));
 }
 
 export async function listFolders(scope: Scope, accountId?: number) {
-  const rows = await db
+  const rows = await cached(`folders|${accountId ?? ''}`, STATS_TTL_MS, () => queryFolders(accountId));
+  return structuredClone(rows.filter((r) => inScope(scope, r.accountId)));
+}
+
+async function queryFolders(accountId?: number) {
+  const counts = db
+    .select({
+      folderId: messages.folderId,
+      n: sql<number>`count(*)::int`.as('n'),
+      archived: sql<number>`(count(*) FILTER (WHERE ${messages.archived}))::int`.as('archived_n'),
+    })
+    .from(messages)
+    .where(accountId ? eq(messages.accountId, accountId) : undefined)
+    .groupBy(messages.folderId)
+    .as('folder_counts');
+  return db
     .select({
       id: folders.id,
       accountId: folders.accountId,
@@ -862,79 +905,104 @@ export async function listFolders(scope: Scope, accountId?: number) {
       totalCount: folders.totalCount,
       unreadCount: folders.unreadCount,
       // 本地已同步的封数，和点进文件夹看到的一致；totalCount 是服务器上的总数
-      localCount: sql<number>`(SELECT count(*) FROM messages m WHERE m.folder_id = "folders"."id")::int`,
-      archivedCount: sql<number>`(SELECT count(*) FROM messages m WHERE m.folder_id = "folders"."id" AND m.archived)::int`,
+      localCount: sql<number>`coalesce(${counts.n}, 0)`.mapWith(Number),
+      archivedCount: sql<number>`coalesce(${counts.archived}, 0)`.mapWith(Number),
       lastSyncAt: folders.lastSyncAt,
     })
     .from(folders)
+    .leftJoin(counts, eq(counts.folderId, folders.id))
     .where(accountId ? eq(folders.accountId, accountId) : undefined)
     .orderBy(asc(folders.accountId), asc(folders.path));
-  return rows.filter((r) => inScope(scope, r.accountId));
 }
 
 const OPEN_DRAFT_STATUSES = ['draft', 'rejected', 'queued', 'sending', 'failed'];
 
 export async function getStats(scope: Scope) {
+  const key = scope.accountIds ? [...scope.accountIds].sort((x, y) => x - y).join(',') : '*';
+  return structuredClone(await cached(`stats|${key}`, STATS_TTL_MS, () => queryStats(scope)));
+}
+
+async function queryStats(scope: Scope) {
   const list = await listAccountsWithStats(scope);
   const ids = list.map((a) => a.id);
   // 重要未读只排除危险邮件；风险视图同时包含可疑和危险邮件。
   const mode = await securityMode();
   const risky = riskCondSql(mode, 'risky', sql`m.id`, sql`i.phishing`);
   const dangerous = riskCondSql(mode, 'dangerous', sql`m.id`, sql`i.phishing`);
-  const [today] = ids.length
-    ? (
-        await db.execute<{ received_today: string; unread_total: string; important_unread: string }>(sql`
-          SELECT count(*) FILTER (WHERE m.date >= date_trunc('day', now()) AND NOT ${isIgnoredSql(sql`m.from_address`)}) AS received_today,
-                 count(*) FILTER (WHERE NOT m.seen) AS unread_total,
-                 count(*) FILTER (WHERE NOT m.seen AND i.priority = 'high' AND NOT coalesce(${dangerous}, false)) AS important_unread
-          FROM messages m JOIN folders f ON f.id = m.folder_id
-          LEFT JOIN message_insights i ON i.message_id = m.id
-          WHERE m.account_id = ANY(${sql.param(ids)}::int[]) AND (f.special_use = '\\Inbox' OR upper(f.path) = 'INBOX')
-        `)
-      ).rows
-    : [];
-  const [views] = ids.length
-    ? (
-        await db.execute<{ unread: string; starred: string; sent: string; total: string; junk: string; archive: string; risky: string; risky_unread: string }>(sql`
-          SELECT count(*) FILTER (WHERE NOT junk AND NOT m.seen) AS unread,
+  const owned = sql`m.account_id = ANY(${sql.param(ids)}::int[])`;
+  const inbox = sql`(f.special_use = '\\Inbox' OR upper(f.path) = 'INBOX')`;
+  type Totals = Record<'unread_total' | 'unread' | 'starred' | 'sent' | 'total' | 'junk' | 'archive', string>;
+  const none = <T>(): Promise<{ rows: T[] }> => Promise.resolve({ rows: [] });
+  // 这几个查询互不依赖，并发执行
+  const [totals, received, important, riskCounts, categories, labelCounts] = await Promise.all([
+    // 收件箱未读数和各视图的总数：一次扫描算完。扫全表，里面不放逐行的子查询
+    (ids.length
+      ? db.execute<Totals>(sql`
+          SELECT count(*) FILTER (WHERE inbox AND NOT m.seen) AS unread_total,
+                 count(*) FILTER (WHERE NOT junk AND NOT m.seen) AS unread,
                  count(*) FILTER (WHERE NOT junk AND m.flagged) AS starred,
                  count(*) FILTER (WHERE f.special_use = '\\Sent') AS sent,
                  count(*) FILTER (WHERE NOT junk) AS total,
                  count(*) FILTER (WHERE junk) AS junk,
-                 count(*) FILTER (WHERE f.special_use = '\\Archive' OR m.archived) AS archive,
-                 count(*) FILTER (WHERE NOT junk AND ${risky}) AS risky,
-                 count(*) FILTER (WHERE NOT junk AND NOT m.seen AND ${risky}) AS risky_unread
-          FROM messages m JOIN folders f ON f.id = m.folder_id
-               LEFT JOIN message_insights i ON i.message_id = m.id,
-               LATERAL (SELECT coalesce(f.special_use, '') = '\\Junk' AS junk) j
-          WHERE m.account_id = ANY(${sql.param(ids)}::int[]) AND coalesce(f.special_use, '') <> '\\Trash'
+                 count(*) FILTER (WHERE f.special_use = '\\Archive' OR m.archived) AS archive
+          FROM messages m JOIN folders f ON f.id = m.folder_id,
+               LATERAL (SELECT coalesce(f.special_use, '') = '\\Junk' AS junk,
+                               coalesce(f.special_use = '\\Inbox', false) OR upper(f.path) = 'INBOX' AS inbox) j
+          WHERE ${owned} AND coalesce(f.special_use, '') <> '\\Trash'
         `)
-      ).rows
-    : [];
-  // AI 分类的数量，口径和点分类进去的列表一致（全部邮件视图，不含垃圾箱和垃圾邮件；验证码算上垃圾邮件）
-  const categories = ids.length
-    ? (
-        await db.execute<{ category: string; total: number; unread: number }>(sql`
+      : none<Totals>()),
+    // 今天收到的：按日期索引只看今天的邮件
+    (ids.length
+      ? db.execute<{ n: string }>(sql`
+          SELECT count(*) AS n FROM messages m JOIN folders f ON f.id = m.folder_id
+          WHERE ${owned} AND ${inbox} AND m.date >= date_trunc('day', now()) AND NOT ${isIgnoredSql(sql`m.from_address`)}
+        `)
+      : none<{ n: string }>()),
+    // 重要未读：从高优先级的分析结果出发
+    (ids.length
+      ? db.execute<{ n: string }>(sql`
+          SELECT count(*) AS n FROM message_insights i
+          JOIN messages m ON m.id = i.message_id JOIN folders f ON f.id = m.folder_id
+          WHERE i.priority = 'high' AND NOT m.seen AND ${owned} AND ${inbox} AND NOT coalesce(${dangerous}, false)
+        `)
+      : none<{ n: string }>()),
+    // 风险邮件很少：先从检测结果和 AI 判断里取出可能有风险的，再按当前检测方式判断，不用给全部邮件关联检测结果
+    (ids.length
+      ? db.execute<{ risky: string; risky_unread: string }>(sql`
+          SELECT count(*) AS risky, count(*) FILTER (WHERE NOT m.seen) AS risky_unread
+          FROM (
+            SELECT message_id FROM message_security WHERE verdict <> 'safe'
+            UNION
+            SELECT message_id FROM message_insights WHERE phishing->>'verdict' IN ('suspicious', 'dangerous')
+          ) candidate
+          JOIN messages m ON m.id = candidate.message_id
+          JOIN folders f ON f.id = m.folder_id
+          LEFT JOIN message_insights i ON i.message_id = m.id
+          WHERE ${owned} AND coalesce(f.special_use, '') NOT IN ('\\Trash', '\\Junk') AND ${risky}
+        `)
+      : none<{ risky: string; risky_unread: string }>()),
+    // AI 分类的数量，口径和点分类进去的列表一致（全部邮件视图，不含垃圾箱和垃圾邮件；验证码算上垃圾邮件）
+    (ids.length
+      ? db.execute<{ category: string; total: number; unread: number }>(sql`
           SELECT i.category, count(*)::int AS total, (count(*) FILTER (WHERE NOT m.seen))::int AS unread
           FROM messages m JOIN folders f ON f.id = m.folder_id
           JOIN message_insights i ON i.message_id = m.id
-          WHERE m.account_id = ANY(${sql.param(ids)}::int[]) AND coalesce(f.special_use, '') <> '\\Trash'
+          WHERE ${owned} AND coalesce(f.special_use, '') <> '\\Trash'
             AND (coalesce(f.special_use, '') <> '\\Junk' OR i.category = 'verification')
           GROUP BY i.category
         `)
-      ).rows
-    : [];
-  // 标签的数量，口径同分类
-  const labelCounts = ids.length
-    ? (
-        await db.execute<{ label_id: number; total: number; unread: number }>(sql`
+      : none<{ category: string; total: number; unread: number }>()),
+    // 标签的数量，口径同分类
+    (ids.length
+      ? db.execute<{ label_id: number; total: number; unread: number }>(sql`
           SELECT ml.label_id, count(*)::int AS total, (count(*) FILTER (WHERE NOT m.seen))::int AS unread
           FROM message_labels ml JOIN messages m ON m.id = ml.message_id JOIN folders f ON f.id = m.folder_id
-          WHERE NOT ml.removed AND m.account_id = ANY(${sql.param(ids)}::int[]) AND coalesce(f.special_use, '') NOT IN ('\\Trash', '\\Junk')
+          WHERE NOT ml.removed AND ${owned} AND coalesce(f.special_use, '') NOT IN ('\\Trash', '\\Junk')
           GROUP BY ml.label_id
         `)
-      ).rows
-    : [];
+      : none<{ label_id: number; total: number; unread: number }>()),
+  ]);
+  const t = totals.rows[0];
   const [waiting, draftCount] = await Promise.all([
     ids.length ? findWaiting(scope).then((r) => r.length) : 0,
     ids.length ? db.$count(drafts, and(inArray(drafts.accountId, ids), inArray(drafts.status, OPEN_DRAFT_STATUSES))) : 0,
@@ -948,31 +1016,36 @@ export async function getStats(scope: Scope) {
       messageCount: a.messageCount,
       lastSyncAt: a.lastSyncAt,
     })),
-    inboxUnreadTotal: Number(today?.unread_total ?? 0),
-    receivedToday: Number(today?.received_today ?? 0),
-    importantUnread: Number(today?.important_unread ?? 0),
+    inboxUnreadTotal: Number(t?.unread_total ?? 0),
+    receivedToday: Number(received.rows[0]?.n ?? 0),
+    importantUnread: Number(important.rows[0]?.n ?? 0),
     followUpsDue: await dueFollowUpCount(ids),
-    unreadTotal: Number(views?.unread ?? 0),
-    starredTotal: Number(views?.starred ?? 0),
-    sentTotal: Number(views?.sent ?? 0),
-    junkTotal: Number(views?.junk ?? 0),
-    archiveTotal: Number(views?.archive ?? 0),
-    riskyTotal: Number(views?.risky ?? 0),
-    riskyUnread: Number(views?.risky_unread ?? 0),
-    allTotal: Number(views?.total ?? 0),
+    unreadTotal: Number(t?.unread ?? 0),
+    starredTotal: Number(t?.starred ?? 0),
+    sentTotal: Number(t?.sent ?? 0),
+    junkTotal: Number(t?.junk ?? 0),
+    archiveTotal: Number(t?.archive ?? 0),
+    riskyTotal: Number(riskCounts.rows[0]?.risky ?? 0),
+    riskyUnread: Number(riskCounts.rows[0]?.risky_unread ?? 0),
+    allTotal: Number(t?.total ?? 0),
     waitingTotal: waiting,
     // 草稿、待发和发送失败的，不含待审批（单独提醒）和已发送
     draftsTotal: draftCount,
-    categories: Object.fromEntries(categories.map((c) => [c.category, { total: c.total, unread: c.unread }])),
-    labels: Object.fromEntries(labelCounts.map((c) => [c.label_id, { total: c.total, unread: c.unread }])),
+    categories: Object.fromEntries(categories.rows.map((c) => [c.category, { total: c.total, unread: c.unread }])),
+    labels: Object.fromEntries(labelCounts.rows.map((c) => [c.label_id, { total: c.total, unread: c.unread }])),
   };
 }
 
 /** 联系人联想：从收到的邮件发件人和已发送邮件的收件人里按出现次数排序 */
 export async function searchContacts(scope: Scope, q: string, limit = 10) {
+  const key = scope.accountIds ? [...scope.accountIds].sort((x, y) => x - y).join(',') : '*';
+  const index = await contactIndex(key, () => loadContacts(scope));
+  return index.search(q, limit);
+}
+
+async function loadContacts(scope: Scope): Promise<ContactEntry[]> {
   const ids = scope.accountIds;
-  const pattern = like(q);
-  const res = await db.execute<{ name: string | null; alias: string | null; address: string; n: number }>(sql`
+  const res = await db.execute<ContactEntry>(sql`
     WITH c AS (
       SELECT m.from_name AS name, lower(m.from_address) AS address FROM messages m
       WHERE m.from_address IS NOT NULL AND (${ids === null} OR m.account_id = ANY(${sql.param(ids ?? [])}::int[]))
@@ -981,14 +1054,15 @@ export async function searchContacts(scope: Scope, q: string, limit = 10) {
       JOIN folders f ON f.id = m.folder_id AND f.special_use = '\\Sent'
       CROSS JOIN LATERAL jsonb_array_elements(m."to" || m.cc) r
       WHERE (${ids === null} OR m.account_id = ANY(${sql.param(ids ?? [])}::int[]))
+    ), named AS (
+      SELECT address, nullif(name, '') AS name, count(*)::int AS n FROM c WHERE address IS NOT NULL GROUP BY address, nullif(name, '')
     )
-    SELECT (array_agg(c.name ORDER BY c.name IS NULL))[1] AS name, c.address, ca.alias, count(*)::int AS n
-    FROM c LEFT JOIN contact_aliases ca ON ca.address = c.address
-    WHERE c.address ILIKE ${pattern} OR c.name ILIKE ${pattern} OR ca.alias ILIKE ${pattern}
-    GROUP BY c.address, ca.alias ORDER BY n DESC LIMIT ${limit}
+    SELECT named.address, coalesce(array_agg(named.name ORDER BY named.n DESC, named.name) FILTER (WHERE named.name IS NOT NULL), '{}') AS names,
+           ca.alias, sum(named.n)::int AS n
+    FROM named LEFT JOIN contact_aliases ca ON ca.address = named.address
+    GROUP BY named.address, ca.alias ORDER BY n DESC, named.address
   `);
-  // alias 是用户的备注名，只用于显示；收件人地址仍用 name（对方看到的名字）
-  return res.rows.map((r) => ({ name: r.name || undefined, address: r.address, ...(r.alias ? { alias: r.alias } : {}) }));
+  return res.rows;
 }
 
 /**

@@ -52,6 +52,8 @@ async function worker() {
   return new AccountWorker(env.accounts.work.id);
 }
 const syncArchived = async () => (await worker())['syncArchived'](client as unknown as ImapFlow);
+// 直接调用 reconcile 的用例都没有要补下载的邮件，用不到文件夹选择
+const noSelection = null as never;
 const syncFull = async () => (await worker())['syncFolder'](client as unknown as ImapFlow, await folder(), true);
 
 before(async () => {
@@ -200,7 +202,7 @@ test('移动还没完成时，同步不会删掉本地邮件', async () => {
     await syncArchived();
     assert.deepEqual(await uids(), [2, 5]);
     server = server.filter((m) => m.uid !== 5);
-    await (await worker())['reconcile'](client as unknown as ImapFlow, await folder(), (await folder()).lastUid);
+    await (await worker())['reconcile'](client as unknown as ImapFlow, await folder(), (await folder()).lastUid, noSelection);
     assert.deepEqual(await uids(), [2, 5]);
   });
   await syncArchived();
@@ -224,13 +226,13 @@ test('查询服务器之后才移动完的邮件，不会按旧结果删掉', as
     };
   };
   moveAfterSearch(60);
-  await w['reconcile'](client as unknown as ImapFlow, await folder(), (await folder()).lastUid);
+  await w['reconcile'](client as unknown as ImapFlow, await folder(), (await folder()).lastUid, noSelection);
   assert.deepEqual(await uids(), [2, 60]);
   moveAfterSearch(61);
   await w['markArchived'](client as unknown as ImapFlow, await folder());
   assert.deepEqual(await uids(), [2, 61]);
   // 之后的同步照常核对
-  await w['reconcile'](client as unknown as ImapFlow, await folder(), (await folder()).lastUid);
+  await w['reconcile'](client as unknown as ImapFlow, await folder(), (await folder()).lastUid, noSelection);
   assert.deepEqual(await uids(), [2]);
 });
 

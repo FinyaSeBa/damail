@@ -10,6 +10,7 @@ import { createRoot } from 'react-dom/client';
 import { BrowserRouter } from 'react-router';
 import { App } from './App';
 import { useLocale } from './i18n';
+import { reloadOnPreloadError } from './lib/preloadError';
 import { addStartupImages } from './lib/splash';
 import { BORDER_TOKENS, RADIUS, useAccent, useBorder, useComponentSize, useDarkMode, useMotion, useRadius } from './lib/theme';
 import './styles.css';
@@ -86,6 +87,7 @@ function Root() {
   );
 }
 
+reloadOnPreloadError();
 addStartupImages();
 
 createRoot(document.getElementById('root')!).render(

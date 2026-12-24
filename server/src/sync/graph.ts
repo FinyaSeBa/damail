@@ -22,9 +22,20 @@ export class GraphError extends Error {
   }
 }
 
-type GraphRequest = { method?: string; json?: unknown; body?: string; contentType?: string; prefer?: string[]; timeoutMs?: number };
+type GraphRequest = {
+  method?: string;
+  json?: unknown;
+  body?: string;
+  contentType?: string;
+  prefer?: string[];
+  timeoutMs?: number;
+  /** 调用方查好的代理，连续请求时不用每次查库 */
+  via?: { proxy: string | undefined };
+};
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** 邮箱被限流到什么时候：并发请求里有一个收到 429，其他请求也要等 */
+const throttledUntil = new Map<number, number>();
 
 async function loadAccount(account: Account | number) {
   if (typeof account !== 'number') return account;
@@ -36,7 +47,7 @@ async function loadAccount(account: Account | number) {
 /** 调 Graph 接口；限流（429/503/504）按 Retry-After 等待后重试，其他错误抛 GraphError */
 export async function graphFetch(acc: Account | number, pathOrUrl: string, req: GraphRequest = {}) {
   const account = await loadAccount(acc);
-  const proxy = await proxyUrlById(account.proxyId);
+  const proxy = req.via ? req.via.proxy : await proxyUrlById(account.proxyId);
   const url = pathOrUrl.startsWith('https://') ? pathOrUrl : `${BASE}${pathOrUrl}`;
   for (let attempt = 0; ; attempt++) {
     const { accessToken } = await accountCredentials(account);
@@ -47,11 +58,17 @@ export async function graphFetch(acc: Account | number, pathOrUrl: string, req: 
       body = JSON.stringify(req.json);
       headers['content-type'] = 'application/json';
     } else if (req.contentType) headers['content-type'] = req.contentType;
+    const throttle = (throttledUntil.get(account.id) ?? 0) - Date.now();
+    if (throttle > 0) await sleep(throttle);
     const res = await fetchVia(proxy, url, { method: req.method ?? 'GET', headers, body, signal: AbortSignal.timeout(req.timeoutMs ?? 60_000) });
-    if ([429, 503, 504].includes(res.status) && attempt < MAX_RETRIES) {
-      await res.arrayBuffer().catch(() => {});
-      await sleep(Math.min(Number(res.headers.get('retry-after')) || 2 ** attempt * 5, 60) * 1000);
-      continue;
+    if ([429, 503, 504].includes(res.status)) {
+      const delay = Math.min(Number(res.headers.get('retry-after')) || 2 ** attempt * 5, 60) * 1000;
+      if (res.status === 429) throttledUntil.set(account.id, Math.max(throttledUntil.get(account.id) ?? 0, Date.now() + delay));
+      if (attempt < MAX_RETRIES) {
+        await res.arrayBuffer().catch(() => {});
+        await sleep(delay);
+        continue;
+      }
     }
     if (!res.ok) {
       const data = (await res.json().catch(() => ({}))) as { error?: { code?: string; message?: string } };

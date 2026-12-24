@@ -1,21 +1,28 @@
 import { and, eq, gte, inArray, notInArray, sql } from 'drizzle-orm';
-import type { FetchMessageObject, ImapFlow, MailboxObject } from 'imapflow';
+import type { FetchMessageObject, ImapFlow, MailboxLockObject, MailboxObject } from 'imapflow';
 import { config, pollIntervalMsOf } from '../config.js';
 import { db } from '../db/index.js';
 import { accounts, folders, messages, removedMessages, type Folder, type RemovedMessage } from '../db/schema.js';
 import { accountCredentials, isReauthRequired } from '../services/oauth.js';
 import { proxyUrlById } from '../services/proxy.js';
 import { bus, newMessagesEvent } from '../lib/events.js';
-import { ingestMessage } from '../services/ingest.js';
+import { ingestBatch } from '../services/ingest.js';
 import { removedIn, removeMissing } from '../services/removed-messages.js';
-import { isRecentMessage, onNewMessage } from '../services/pipeline.js';
+import { isRecentMessage } from '../services/pipeline.js';
 import { movedSince, moveMark } from '../lib/moving.js';
 import { createImapClient, describeImapError, fillSpecialUse } from './imap.js';
 import { arrivalPolicy, autoSyncFolders, type SyncPhase, isGmailAllMail, newFolderSync, refreshUnread, StatusReporter } from './status.js';
 import { L } from '../i18n/index.js';
-import { errorMessage, isMessageDataError } from '../lib/db-errors.js';
+import { errorMessage } from '../lib/db-errors.js';
 
 const BATCH = 25;
+/** 一批邮件正文的下载字节上限；内存里最多同时有两批（正在入库的和预取的）。单封超过上限时独占一批 */
+const BATCH_BYTES = 16 * 1024 * 1024;
+/** 一次查询本地已有记录和邮件大小的 UID 数 */
+const PLAN_WINDOW = 200;
+/** 回溯期间多久检查一次收件箱有没有新邮件 */
+const INBOX_PROBE_MS = 5_000;
+const FLAG_CHUNK = 5_000;
 const TRUNCATED_BYTES = 2 * 1024 * 1024;
 const FLAG_WINDOW = 500;
 /** Gmail 的归档搜索会带上自己发出的邮件，这里去掉 */
@@ -24,6 +31,43 @@ const ARCHIVED_QUERY = 'in:archive -in:sent';
 const notMovedSince = (mark: number) => sql`${messages.id} <> ALL(${sql.param(movedSince(mark))}::int[])`;
 // 垃圾邮件没有 IDLE 推送，每分钟用 STATUS 看一眼（验证码常被误判进垃圾邮件，不能等 pollInterval）
 const JUNK_POLL_MS = 60_000;
+
+type Arrival = ReturnType<typeof arrivalPolicy>;
+type PlannedBatch = Arrival & { small: number[]; large: number[] };
+type FetchedBatch = Arrival & { messages: Array<{ msg: FetchMessageObject; truncated: boolean }> };
+
+/** 当前选中的文件夹。批次之间可以暂时让出连接去同步收件箱，再重新选中 */
+class Selection {
+  private lock: MailboxLockObject | null = null;
+  mb!: MailboxObject;
+  /** 让出期间服务器重建了文件夹（UIDVALIDITY 变化），手上的 UID 全部作废 */
+  invalid = false;
+
+  constructor(
+    private readonly client: ImapFlow,
+    private readonly path: string,
+  ) {}
+
+  async open() {
+    this.lock = await this.client.getMailboxLock(this.path, { readOnly: true });
+    this.mb = this.client.mailbox as MailboxObject;
+    return this;
+  }
+
+  release() {
+    this.lock?.release();
+    this.lock = null;
+  }
+
+  async yieldFor(fn: () => Promise<unknown>) {
+    const { uidValidity } = this.mb;
+    this.release();
+    await fn();
+    await this.open();
+    this.invalid = this.mb.uidValidity !== uidValidity;
+    return !this.invalid;
+  }
+}
 
 type SyncKind = 'none' | 'inbox' | 'all';
 const rank: Record<SyncKind, number> = { none: 0, inbox: 1, all: 2 };
@@ -50,6 +94,15 @@ export class AccountWorker {
   private syncedClient: ImapFlow | null = null;
   /** 上次同步垃圾邮件时的 UIDNEXT，STATUS 返回的值变了才去同步 */
   private junkUidNext: number | undefined;
+  /** 上次同步收件箱时的 UIDNEXT，回溯其他文件夹期间靠 STATUS 发现新邮件 */
+  private inboxUidNext: number | undefined;
+  /** 上次同步之后收件箱又有变化（推送或手动同步），回溯时要插队处理 */
+  private inboxDirty = false;
+  /** 让出连接同步收件箱时发现有邮件移走，下次收件箱同步要顺带看归档 */
+  private archivedDue = false;
+  private inboxProbeMs = INBOX_PROBE_MS;
+  /** 上次查看收件箱的时间，跨文件夹累计：很多小文件夹连着回溯时也能按时检查 */
+  private inboxCheckedAt = 0;
   /** 服务器有、本地没有，但不用补的 UID（早于同步范围，或数据有问题无法入库），按文件夹记录，免得每轮重查 */
   private skippedUids = new Map<number, Set<number>>();
 
@@ -75,6 +128,7 @@ export class AccountWorker {
 
   requestSync(kind: Exclude<SyncKind, 'none'>) {
     if (rank[kind] > rank[this.pending]) this.pending = kind;
+    if (kind === 'inbox') this.inboxDirty = true;
     if (this.wakeBackoff) {
       // 断线或出错后正在退避等待时，手动同步直接唤醒重连
       this.wakeBackoff();
@@ -213,10 +267,12 @@ export class AccountWorker {
   private async syncAll() {
     const client = this.client!;
     const list = await this.refreshFolders(client);
-    for (const folder of list.filter((f) => f.syncEnabled)) {
+    // 收件箱排第一：新邮件最先到，之后回溯其他文件夹时插队同步收件箱只需做增量
+    const enabled = list.filter((f) => f.syncEnabled).sort((a, b) => Number(b.path === this.inboxPath) - Number(a.path === this.inboxPath));
+    for (const folder of enabled) {
       await this.syncFolder(client, folder, true);
     }
-    await this.syncArchived(client);
+    await this.syncArchivedDue(client);
     await this.selectInbox(client);
   }
 
@@ -227,10 +283,17 @@ export class AccountWorker {
     });
     const removed = inbox?.syncEnabled ? await this.syncFolder(client, inbox, true) : 0;
     // 收件箱里少了邮件，可能是在别处归档了，不用等下一轮全量同步
-    if (removed) await this.syncArchived(client);
+    if (removed || this.archivedDue) await this.syncArchivedDue(client);
     const junk = await this.junkWithNewMail(client);
     if (junk) await this.syncFolder(client, junk, false);
     await this.selectInbox(client);
+  }
+
+  /** 标记要在同步之前清：同步归档期间也会让收件箱插队，那时又发现有邮件移走的话，接着再排一次，不用等下一轮 */
+  private async syncArchivedDue(client: ImapFlow) {
+    this.archivedDue = false;
+    await this.syncArchived(client);
+    if (this.archivedDue) this.requestSync('inbox');
   }
 
   /** 垃圾邮件有新邮件时才排一次收件箱同步（会顺带同步垃圾邮件），没变化不切换「同步中」 */
@@ -298,9 +361,17 @@ export class AccountWorker {
   /** 返回这次删掉的本地邮件数（服务器上已删除或移走的） */
   private async syncFolder(client: ImapFlow, folder: Folder, reconcile: boolean): Promise<number> {
     let removed = 0;
-    const lock = await client.getMailboxLock(folder.path, { readOnly: true });
+    const sel = await new Selection(client, folder.path).open();
     try {
-      const mb = client.mailbox as MailboxObject;
+      let mb = sel.mb;
+      // 必须在下载之前记下：下载期间服务器上的标记还会变，记结束时的值会漏掉这些变化
+      const highestModseq = mb.highestModseq ?? null;
+      const isInbox = folder.path === this.inboxPath;
+      if (isInbox) {
+        this.inboxCheckedAt = Date.now();
+        this.inboxDirty = false;
+        this.inboxUidNext = mb.uidNext;
+      }
       let lastUid = folder.lastUid;
       let modseq = folder.highestModseq;
 
@@ -334,7 +405,12 @@ export class AccountWorker {
           uids = uids.filter((u) => u > lastUid);
         }
         const started = Date.now();
-        const done = await this.downloadNew(client, folder, uids, phase);
+        const done = await this.downloadNew(client, sel, folder, uids, phase, Math.max(lastUid, (uidNext ?? 1) - 1));
+        if (sel.invalid) {
+          this.requestSync('all');
+          return removed;
+        }
+        mb = sel.mb;
         // 中途被停止时不推进 lastUid，下次从头补齐（已入库的会跳过）
         if (done) {
           for (const u of uids) if (u > maxUid) maxUid = u;
@@ -350,7 +426,15 @@ export class AccountWorker {
       const hasLocal = await db.$count(messages, eq(messages.folderId, folder.id));
       if (hasLocal) await this.syncFlags(client, folder, mb, modseq);
       // 本地已经空了也要核对：可能是服务器漏报了整个文件夹
-      if (reconcile) removed = await this.reconcile(client, folder, maxUid);
+      if (reconcile) {
+        removed = await this.reconcile(client, folder, maxUid, sel);
+        // 补下载期间可能让出过连接，和上面的下载一样要重新确认文件夹
+        if (sel.invalid) {
+          this.requestSync('all');
+          return removed;
+        }
+        mb = sel.mb;
+      }
       if (hasLocal && isGmailAllMail(folder)) await this.markArchived(client, folder);
 
       const unread = await db.$count(messages, and(eq(messages.folderId, folder.id), eq(messages.seen, false)));
@@ -359,7 +443,7 @@ export class AccountWorker {
         .set({
           uidValidity: mb.uidValidity,
           lastUid: maxUid,
-          highestModseq: mb.highestModseq ?? null,
+          highestModseq,
           totalCount: mb.exists,
           unreadCount: unread,
           lastSyncAt: new Date(),
@@ -369,7 +453,7 @@ export class AccountWorker {
       if (folder.specialUse === '\\Junk') this.junkUidNext = mb.uidNext;
       return removed;
     } finally {
-      lock.release();
+      sel.release();
     }
   }
 
@@ -382,9 +466,10 @@ export class AccountWorker {
     // 整个文件夹已经在同步时，由 syncFolder 标记
     const folder = list.find((f) => !f.syncEnabled && isGmailAllMail(f));
     if (!folder || !client.capabilities.has('X-GM-EXT-1')) return;
-    const lock = await client.getMailboxLock(folder.path, { readOnly: true });
+    const sel = await new Selection(client, folder.path).open();
     try {
-      const mb = client.mailbox as MailboxObject;
+      let mb = sel.mb;
+      const highestModseq = mb.highestModseq ?? null;
       const rebuilt = folder.uidValidity !== null && folder.uidValidity !== mb.uidValidity;
       if (rebuilt) await db.delete(messages).where(eq(messages.folderId, folder.id));
 
@@ -396,7 +481,9 @@ export class AccountWorker {
       }
       const local = await db.select({ uid: messages.uid }).from(messages).where(eq(messages.folderId, folder.id));
       const have = new Set(local.map((r) => r.uid));
-      if (!(await this.downloadNew(client, folder, uids.filter((u) => !have.has(u)), 'incremental'))) return;
+      const missing = uids.filter((u) => !have.has(u));
+      if (!(await this.downloadNew(client, sel, folder, missing, 'incremental', 0))) return;
+      mb = sel.mb;
 
       if (have.size && !rebuilt) await this.syncFlags(client, folder, mb, folder.highestModseq);
       await this.markArchived(client, folder);
@@ -405,14 +492,14 @@ export class AccountWorker {
         .set({
           uidValidity: mb.uidValidity,
           ...(rebuilt ? { lastUid: 0 } : {}),
-          highestModseq: mb.highestModseq ?? null,
+          highestModseq,
           totalCount: mb.exists,
           lastSyncAt: new Date(),
         })
         .where(eq(folders.id, folder.id));
       await refreshUnread([folder.id]);
     } finally {
-      lock.release();
+      sel.release();
     }
   }
 
@@ -438,72 +525,169 @@ export class AccountWorker {
 
   private syncDays = 90;
 
-  /** 新邮件从新到旧分批下载，首次回溯时最新邮件最先可见；已入库的 UID 会跳过，中断后可续传 */
-  private async downloadNew(client: ImapFlow, folder: Folder, uids: number[], phase: SyncPhase, removed?: Map<number, RemovedMessage>): Promise<boolean> {
+  /**
+   * 新邮件从新到旧分批下载，首次回溯时最新邮件最先可见；已入库的 UID 会跳过，中断后可续传。
+   * 当前批次入库时预取下一批（同一时刻只有一个下载在进行，入库不发 IMAP 命令）；
+   * 批次之间让收件箱的新邮件插队。收件箱自己回溯时新到的 UID 会追加进 uids。
+   * removed 是之前移除过、现在重新出现的邮件，沿用原来的 ID 恢复。
+   * 返回 false 表示被停止或文件夹已失效，调用方不能推进游标
+   */
+  private async downloadNew(client: ImapFlow, sel: Selection, folder: Folder, uids: number[], phase: SyncPhase, known: number, removed?: Map<number, RemovedMessage>): Promise<boolean> {
     if (!uids.length) return true;
-    const { notify, automate } = arrivalPolicy('imap', folder, phase);
+    const arrival = arrivalPolicy('imap', folder, phase);
     const sorted = [...uids].sort((a, b) => b - a);
-    for (let i = 0; i < sorted.length; i += BATCH) {
-      if (this.abort.signal.aborted) return false;
-      let batch = sorted.slice(i, i + BATCH);
-      const existing = await db
-        .select({ uid: messages.uid })
-        .from(messages)
-        .where(and(eq(messages.folderId, folder.id), inArray(messages.uid, batch)));
-      const have = new Set(existing.map((r) => r.uid));
-      batch = batch.filter((u) => !have.has(u));
-      if (!batch.length) continue;
+    let top = Math.max(known, sorted[0]!);
+    let offset = 0;
+    /** 回溯期间新到的收件箱邮件：排在剩下的历史邮件前面，按增量邮件提醒和自动化 */
+    let urgent: number[] = [];
+    let planned: PlannedBatch[] = [];
 
-      const meta = await client.fetchAll(batch, { uid: true, size: true }, { uid: true });
-      const small = meta.filter((m) => (m.size ?? 0) <= config.maxMessageBytes).map((m) => m.uid);
-      const large = meta.filter((m) => (m.size ?? 0) > config.maxMessageBytes).map((m) => m.uid);
-
-      // 注意：不能在 fetch 迭代过程中发其他 IMAP 命令，所以先收集再入库
-      const fetched: Array<{ msg: FetchMessageObject; truncated: boolean }> = [];
-      const query = { uid: true, flags: true, internalDate: true, size: true, threadId: true };
-      if (small.length) {
-        for (const msg of await client.fetchAll(small, { ...query, source: true }, { uid: true }))
-          fetched.push({ msg, truncated: false });
+    const prefetch = async (): Promise<FetchedBatch | null> => {
+      for (;;) {
+        if (this.abort.signal.aborted) return null;
+        if (urgent.length) {
+          const first = urgent.splice(0, PLAN_WINDOW);
+          planned = [...(await this.planBatches(client, folder, first, arrivalPolicy('imap', folder, 'incremental'))), ...planned];
+        }
+        const batch = planned.shift();
+        if (batch) return this.fetchBatch(client, batch);
+        if (offset >= sorted.length) return null;
+        planned = await this.planBatches(client, folder, sorted.slice(offset, (offset += PLAN_WINDOW)), arrival);
       }
-      if (large.length) {
-        for (const msg of await client.fetchAll(large, { ...query, source: { maxLength: TRUNCATED_BYTES } }, { uid: true }))
-          fetched.push({ msg, truncated: true });
-      }
+    };
+    const start = () => {
+      const p = prefetch();
+      // 错误在 await 时抛出；这里只是避免预取比当前批次先失败时成为未处理的拒绝
+      p.catch(() => {});
+      return p;
+    };
 
-      const incoming = [];
-      for (const { msg, truncated } of fetched) {
-        if (!msg.source) continue;
-        // 邮件数据本身有问题（重试也会失败）时只跳过这一封，否则后面的新邮件永远进不来；
-        // 其他错误（数据库断开、磁盘写满等）照常抛出，中断本次同步、不推进 lastUid，下次重试
-        const before = removed?.get(msg.uid);
-        let row: Awaited<ReturnType<typeof ingestMessage>>;
-        try {
-          row = await ingestMessage({
+    let next: Promise<FetchedBatch | null> | null = start();
+    try {
+      for (;;) {
+        const current: FetchedBatch | null = await next!;
+        next = null;
+        if (this.abort.signal.aborted) return false;
+        if (!current) return true;
+
+        // 这里没有在途的 IMAP 命令，可以查收件箱
+        if (this.inboxDirty || Date.now() - this.inboxCheckedAt >= this.inboxProbeMs) {
+          this.inboxCheckedAt = Date.now();
+          if (folder.path === this.inboxPath) {
+            this.inboxDirty = false;
+            const found = (await client.search({ uid: `${top + 1}:*` }, { uid: true })) || [];
+            const fresh = found.filter((u) => u > top).sort((a, b) => b - a);
+            if (fresh.length) {
+              top = fresh[0]!;
+              urgent.push(...fresh);
+              for (const u of fresh) uids.push(u);
+            }
+          } else if (!(await this.letInboxThrough(client, sel))) {
+            return false;
+          }
+        }
+
+        next = start();
+        await this.ingestFetched(client, folder, current, removed);
+      }
+    } finally {
+      // 放锁之前等在途的下载结束
+      await next?.catch(() => {});
+    }
+  }
+
+  /** 回溯其他文件夹时，收件箱有新邮件就先同步收件箱。返回 false 表示原文件夹已失效 */
+  private async letInboxThrough(client: ImapFlow, sel: Selection): Promise<boolean> {
+    const inbox = await db.query.folders.findFirst({
+      where: and(eq(folders.accountId, this.accountId), eq(folders.path, this.inboxPath)),
+    });
+    // 还没首次同步过的收件箱不在这里做回溯
+    if (!inbox?.syncEnabled || inbox.uidValidity === null) return true;
+    if (!this.inboxDirty) {
+      const st = await client.status(inbox.path, { uidNext: true });
+      if (!st || st.uidNext === undefined || st.uidNext === this.inboxUidNext) return true;
+    }
+    return sel.yieldFor(async () => {
+      if (await this.syncFolder(client, inbox, true)) this.archivedDue = true;
+    });
+  }
+
+  /** 跳过已入库的 UID，按邮件大小分批：每批不超过 BATCH 封和 BATCH_BYTES 字节 */
+  private async planBatches(client: ImapFlow, folder: Folder, uids: number[], arrival: Arrival): Promise<PlannedBatch[]> {
+    const existing = await db
+      .select({ uid: messages.uid })
+      .from(messages)
+      .where(and(eq(messages.folderId, folder.id), inArray(messages.uid, uids)));
+    const have = new Set(existing.map((r) => r.uid));
+    const missing = uids.filter((u) => !have.has(u));
+    if (!missing.length) return [];
+
+    const meta = await client.fetchAll(missing, { uid: true, size: true }, { uid: true });
+    const sizes = new Map(meta.map((m) => [m.uid, m.size ?? 0]));
+    const out: PlannedBatch[] = [];
+    let bytes = 0;
+    let count = 0;
+    // 按从新到旧的顺序装批；服务器上已经不存在的 UID 不在 meta 里
+    for (const uid of missing) {
+      const size = sizes.get(uid);
+      if (size === undefined) continue;
+      const large = size > config.maxMessageBytes;
+      const cost = large ? TRUNCATED_BYTES : size;
+      if (!count || count >= BATCH || bytes + cost > BATCH_BYTES) {
+        out.push({ ...arrival, small: [], large: [] });
+        bytes = count = 0;
+      }
+      out[out.length - 1]![large ? 'large' : 'small'].push(uid);
+      bytes += cost;
+      count++;
+    }
+    return out;
+  }
+
+  private async fetchBatch(client: ImapFlow, { small, large, notify, automate }: PlannedBatch): Promise<FetchedBatch> {
+    // 注意：不能在 fetch 迭代过程中发其他 IMAP 命令，所以先收集再入库
+    const fetched: FetchedBatch['messages'] = [];
+    const query = { uid: true, flags: true, internalDate: true, size: true, threadId: true };
+    if (small.length) {
+      for (const msg of await client.fetchAll(small, { ...query, source: true }, { uid: true }))
+        fetched.push({ msg, truncated: false });
+    }
+    if (large.length) {
+      for (const msg of await client.fetchAll(large, { ...query, source: { maxLength: TRUNCATED_BYTES } }, { uid: true }))
+        fetched.push({ msg, truncated: true });
+    }
+    return { messages: fetched, notify, automate };
+  }
+
+  private async ingestFetched(client: ImapFlow, folder: Folder, batch: FetchedBatch, removed?: Map<number, RemovedMessage>) {
+    const gmail = client.capabilities.has('X-GM-EXT-1');
+    const inputs = batch.messages.flatMap(({ msg, truncated }) =>
+      msg.source
+        ? [{
             accountId: this.accountId,
             folderId: folder.id,
             uid: msg.uid,
             source: msg.source,
-            flags: msg.flags ?? new Set(),
+            flags: msg.flags ?? new Set<string>(),
             internalDate: msg.internalDate,
             size: msg.size,
             truncated,
-            gmThreadId: client.capabilities.has('X-GM-EXT-1') ? msg.threadId : undefined,
-            removed: before,
-          });
-        } catch (err) {
-          if (!isMessageDataError(err)) throw err;
-          console.warn(`[sync:${this.accountId}] ${folder.path} uid=${msg.uid} 邮件数据无法入库，已跳过：`, errorMessage(err));
-          this.skip(folder.id, [msg.uid]);
-          continue;
-        }
-        // 重新出现的邮件之前已经处理过，不再提醒和执行规则
-        if (before) continue;
-        if (notify && row.inserted && !row.seen && isRecentMessage(row.date)) incoming.push(row);
-        if (automate && row.inserted) await onNewMessage(row.id, row.date);
-      }
-      bus.publish(newMessagesEvent('imap', folder, fetched.length, incoming));
-    }
-    return true;
+            gmThreadId: gmail ? msg.threadId : undefined,
+            removed: removed?.get(msg.uid),
+          }]
+        : [],
+    );
+    // 邮件数据本身有问题（重试也会失败）时只跳过这一封，否则后面的新邮件永远进不来；
+    // 其他错误（数据库断开、磁盘写满等）照常抛出，中断本次同步、不推进 lastUid，下次重试
+    const rows = await ingestBatch(inputs, {
+      enqueueIf: batch.automate ? isRecentMessage : undefined,
+      onSkip: (input, err) => {
+        console.warn(`[sync:${this.accountId}] ${folder.path} uid=${input.uid} 邮件数据无法入库，已跳过：`, errorMessage(err));
+        this.skip(folder.id, [input.uid]);
+      },
+    });
+    const incoming = rows.flatMap((row) => (row && batch.notify && row.inserted && !row.reappeared && !row.seen && isRecentMessage(row.date) ? [row] : []));
+    bus.publish(newMessagesEvent('imap', folder, batch.messages.length, incoming));
   }
 
   private async syncFlags(client: ImapFlow, folder: Folder, mb: MailboxObject, modseq: bigint | null) {
@@ -515,32 +699,33 @@ export class AccountWorker {
       // 不支持 CONDSTORE：只刷新最近 N 封的标记
       changed = await client.fetchAll(`${Math.max(1, mb.exists - FLAG_WINDOW + 1)}:*`, { uid: true, flags: true });
     }
-    let updated = 0;
-    for (const m of changed) {
-      if (m.flags) updated += await this.applyFlags(folder.id, m.uid, m.flags);
-    }
+    const updated = await this.applyFlags(folder.id, changed);
     if (updated) {
       await refreshUnread([folder.id]);
       bus.publish({ type: 'messages.updated', accountId: this.accountId, folderId: folder.id });
     }
   }
 
-  private async applyFlags(folderId: number, uid: number, flagSet: Set<string>): Promise<number> {
-    const flags = [...flagSet];
-    const seen = flags.includes('\\Seen');
-    const flagged = flags.includes('\\Flagged');
-    const answered = flags.includes('\\Answered');
-    const res = await db
-      .update(messages)
-      .set({ flags, seen, flagged, answered })
-      .where(
-        and(
-          eq(messages.folderId, folderId),
-          eq(messages.uid, uid),
-          sql`(${messages.seen} <> ${seen} OR ${messages.flagged} <> ${flagged} OR ${messages.answered} <> ${answered})`,
-        ),
-      );
-    return res.rowCount ?? 0;
+  /** 一条语句批量更新标记，只改已读、星标、已回复有变化的行，返回更新的行数 */
+  private async applyFlags(folderId: number, changes: Array<{ uid: number; flags?: Set<string> }>): Promise<number> {
+    const byUid = new Map<number, { uid: number; flags: string[]; seen: boolean; flagged: boolean; answered: boolean }>();
+    for (const { uid, flags } of changes) {
+      if (!flags) continue;
+      byUid.set(uid, { uid, flags: [...flags], seen: flags.has('\\Seen'), flagged: flags.has('\\Flagged'), answered: flags.has('\\Answered') });
+    }
+    const rows = [...byUid.values()];
+    let updated = 0;
+    for (let i = 0; i < rows.length; i += FLAG_CHUNK) {
+      const res = await db.execute(sql`
+        UPDATE messages m SET flags = v.flags, seen = v.seen, flagged = v.flagged, answered = v.answered
+        FROM jsonb_to_recordset(${JSON.stringify(rows.slice(i, i + FLAG_CHUNK))}::jsonb)
+          AS v(uid bigint, flags text[], seen boolean, flagged boolean, answered boolean)
+        WHERE m.folder_id = ${folderId} AND m.uid = v.uid
+          AND (m.seen <> v.seen OR m.flagged <> v.flagged OR m.answered <> v.answered)
+      `);
+      updated += res.rowCount ?? 0;
+    }
+    return updated;
   }
 
   private async onFlags(path: string, uid: number | undefined, flags: Set<string>) {
@@ -549,7 +734,7 @@ export class AccountWorker {
       where: and(eq(folders.accountId, this.accountId), eq(folders.path, path)),
     });
     // 在别的客户端读了邮件，服务器实时推送过来：未读数要跟着变
-    if (folder && (await this.applyFlags(folder.id, uid, flags))) {
+    if (folder && (await this.applyFlags(folder.id, [{ uid, flags }]))) {
       await refreshUnread([folder.id]);
       bus.publish({ type: 'messages.updated', accountId: this.accountId, folderId: folder.id });
     }
@@ -566,7 +751,7 @@ export class AccountWorker {
    * - 本地有、服务器没有的，视为已删除或移走
    * - 服务器有、本地没有的，补下载。服务器会暂时漏报邮件，增量同步只看新的 UID，不补就再也不会回来
    */
-  private async reconcile(client: ImapFlow, folder: Folder, lastUid: number): Promise<number> {
+  private async reconcile(client: ImapFlow, folder: Folder, lastUid: number, sel: Selection): Promise<number> {
     const [{ min } = { min: null }] = await db
       .select({ min: sql<number | null>`min(${messages.uid})` })
       .from(messages)
@@ -594,12 +779,12 @@ export class AccountWorker {
       console.log(`[sync:${this.accountId}] ${folder.path}: 服务器上少了 ${removed} 封，已从本地移除`);
       bus.publish({ type: 'messages.updated', accountId: this.accountId, folderId: folder.id });
     }
-    await this.refill(client, folder, serverUids.filter((u) => u >= from && u <= lastUid), before);
+    await this.refill(client, sel, folder, serverUids.filter((u) => u >= from && u <= lastUid), lastUid, before);
     return removed;
   }
 
   /** 补下载服务器有、本地没有的邮件。之前移除过的直接补，其余的只补同步范围内的 */
-  private async refill(client: ImapFlow, folder: Folder, serverUids: number[], before: Map<number, RemovedMessage>) {
+  private async refill(client: ImapFlow, sel: Selection, folder: Folder, serverUids: number[], lastUid: number, before: Map<number, RemovedMessage>) {
     const local = await db.select({ uid: messages.uid }).from(messages).where(eq(messages.folderId, folder.id));
     const have = new Set(local.map((r) => r.uid));
     const skipped = this.skippedUids.get(folder.id);
@@ -617,6 +802,6 @@ export class AccountWorker {
     }
     if (!uids.length) return;
     console.log(`[sync:${this.accountId}] ${folder.path}: 补下载 ${uids.length} 封本地缺少的邮件`);
-    await this.downloadNew(client, folder, uids, 'incremental', before);
+    await this.downloadNew(client, sel, folder, uids, 'incremental', lastUid, before);
   }
 }
