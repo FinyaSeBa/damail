@@ -11,7 +11,7 @@ import { useAccounts, usePendingDrafts, useStats } from '../hooks/data';
 import { greeting, shortDate } from '../lib/format';
 import { defaultSenderId } from '../lib/accountOrder';
 import { NEEDS_REPLY_Q } from '../lib/search';
-import { Summary } from './ReportsPage';
+import { Summary } from '../components/Summary';
 import { EmptyBlock } from '../components/EmptyBlock';
 import { intlLocale, t } from '../i18n';
 import { Tooltip } from '../components/Tooltip';

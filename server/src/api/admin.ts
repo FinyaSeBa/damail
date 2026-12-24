@@ -145,7 +145,7 @@ export const adminRoutes = new Hono<AppEnv>()
       if (!icon) return c.body(null, 404, { ...headers, 'cache-control': 'private, max-age=86400' });
       return c.body(new Uint8Array(icon.body), 200, { ...headers, 'content-type': icon.type, 'cache-control': 'private, max-age=604800' });
     } catch {
-      return c.body(null, 502, headers);
+      return c.body(null, 502, { ...headers, 'cache-control': 'private, max-age=300' });
     }
   })
 

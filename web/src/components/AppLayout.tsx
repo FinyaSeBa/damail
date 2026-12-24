@@ -58,15 +58,15 @@ import {
   RightOutlined,
 } from '@ant-design/icons';
 import { useQueryClient } from '@tanstack/react-query';
-import { App as AntApp, Avatar, Badge, Button, ConfigProvider, Drawer, Dropdown, Flex, Layout, Menu, theme, type MenuProps } from 'antd';
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
+import { App as AntApp, Avatar, Badge, Button, ConfigProvider, Drawer, Dropdown, Flex, Layout, Menu, Spin, theme, type MenuProps } from 'antd';
+import { Fragment, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { Link, Outlet, useLocation, useNavigate, useSearchParams } from 'react-router';
 import { api, type AccountSummary, type CurrentUser, type Folder } from '../api';
 import { t } from '../i18n';
 import { useAccounts, useCategories, useDraftList, useFolders, useLabels, useLiveEvents, usePendingDrafts, useStats } from '../hooks/data';
 import { useNewRelease } from '../hooks/updates';
 import { useViewport } from '../hooks/viewport';
-import { DRAFT_TABS, defaultDraftTab } from '../pages/OutboxPage';
+import { DRAFT_TABS, defaultDraftTab } from '../lib/drafts';
 import { accountIconDomain, colorFor, folderLabel, folderTree } from '../lib/format';
 import { archiveSources, flattenFolderTree, type FolderNode, type FolderTreeRow } from '../lib/folderTree';
 import { defaultSenderId } from '../lib/accountOrder';
@@ -76,7 +76,9 @@ import { labelHasName, labelName } from './Labels';
 import { AccountSettingsModal } from './AccountSettings';
 import { AccountOrderButton } from './AccountOrderButton';
 import { ASSISTANT_EXPANDED_KEY, Assistant, preloadAssistant, readAssistantPref, writeAssistantPref } from './Assistant';
-import { ComposeProvider, useCompose } from './Compose';
+import { ComposeProvider, preloadCompose, useCompose } from './Compose';
+import { LoadBoundary } from './LoadBoundary';
+import { preloadMailPage } from '../lib/loadMailPage';
 import { FolderIcon } from './FolderIcon';
 import { NavContextMenu, type NavMenuTarget } from './NavContextMenu';
 import { SenderAvatar } from './SenderAvatar';
@@ -277,6 +279,19 @@ export function AppLayout({ username, userId }: { username: string; userId: numb
 function Shell({ username, userId }: { username: string; userId: number }) {
   useLiveEvents(userId);
   const compose = useCompose();
+  // 首屏之后空闲时把邮件页和写信窗口先下好
+  useEffect(() => {
+    const run = () => {
+      preloadMailPage();
+      preloadCompose();
+    };
+    if (!window.requestIdleCallback) {
+      const timer = setTimeout(run, 2000);
+      return () => clearTimeout(timer);
+    }
+    const id = window.requestIdleCallback(run, { timeout: 5000 });
+    return () => window.cancelIdleCallback(id);
+  }, []);
   const pending = usePendingDrafts();
   const pendingCount = pending.data?.length ?? 0;
   // GitHub 上有更新的正式版本：设置图标、「更新日志」和头像菜单的版本号上挂红点
@@ -1162,6 +1177,7 @@ function Shell({ username, userId }: { username: string; userId: number }) {
                   if (isTablet) setTabletDrawerOpen(false);
                   startCompose();
                 }}
+                onPointerEnter={preloadCompose}
               />
             </Tooltip>
           )}
@@ -1250,6 +1266,7 @@ function Shell({ username, userId }: { username: string; userId: number }) {
                 icon={<EditOutlined />}
                 disabled={!accounts.data?.length}
                 onClick={startCompose}
+                onPointerEnter={preloadCompose}
                 className="compose-button"
                 style={{ margin: '0 8px 8px', flex: 'none' }}
               >
@@ -1502,7 +1519,11 @@ function Shell({ username, userId }: { username: string; userId: number }) {
       <Layout.Content className="app-canvas" style={{ minWidth: 0, display: assistantFull ? 'none' : undefined }}>
         {/* 按分区重建：切换分区时新页面淡入、轻轻上移，避免整块内容瞬间替换显得闪 */}
         <div key={section} className="app-page">
-          <Outlet />
+          <LoadBoundary>
+            <Suspense fallback={<Spin size="large" style={{ display: 'block', margin: '30vh auto 0' }} />}>
+              <Outlet />
+            </Suspense>
+          </LoadBoundary>
         </div>
       </Layout.Content>
       <Assistant open={assistantOpen} expanded={assistantExpanded} username={username} onClose={() => setAssistantOpen(false)} onExpand={expandAssistant} />

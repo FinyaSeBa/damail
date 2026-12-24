@@ -1,49 +1,64 @@
 import { publishIdentity } from './lib/liveSession';
 import { useQuery } from '@tanstack/react-query';
 import { Flex, Spin } from 'antd';
-import { useEffect } from 'react';
+import { lazy, Suspense, useEffect } from 'react';
 import { Navigate, Route, Routes, useLocation } from 'react-router';
 import { api, type CurrentUser } from './api';
 import { getLocale, isLocale, setLocale } from './i18n';
 import { hideSplash } from './lib/splash';
+import { loadMailPage } from './lib/loadMailPage';
 import { AppLayout } from './components/AppLayout';
+import { LoadBoundary } from './components/LoadBoundary';
 import { AuthPage } from './pages/AuthPage';
-import { DashboardPage } from './pages/DashboardPage';
-import { MailPage } from './pages/MailPage';
-import { OAuthResultPage } from './pages/OAuthResultPage';
-import { OutboxPage } from './pages/OutboxPage';
 import { OverviewPage } from './pages/OverviewPage';
-import { ReportsPage } from './pages/ReportsPage';
-import { ContactsPage } from './pages/ContactsPage';
-import { SubscriptionsPage } from './pages/SubscriptionsPage';
-import { AboutPage } from './pages/settings/AboutPage';
-import { ChangelogPage } from './pages/settings/ChangelogPage';
-import { AccountsPage } from './pages/settings/AccountsPage';
-import { AppearancePage } from './pages/settings/AppearancePage';
-import { LanguagePage } from './pages/settings/LanguagePage';
-import { OAuthAppsPage } from './pages/settings/OAuthAppsPage';
-import { ProxiesPage } from './pages/settings/ProxiesPage';
-import { SecurityBrandsPage } from './pages/ai/security/BrandsPage';
-import { SecurityModePage } from './pages/ai/security/ModePage';
-import { SecurityRulesPage } from './pages/ai/security/RulesPage';
-import { SecurityTrustedPage } from './pages/ai/security/TrustedPage';
-import { ApiKeysPage } from './pages/settings/ApiKeysPage';
-import { McpConnectPage } from './pages/settings/McpConnectPage';
-import { McpAuthorizationsPage, McpOAuthSettingsPage } from './pages/settings/McpOAuthPages';
-import { AuditLogsPage } from './pages/settings/AuditLogsPage';
-import { AiSettingsPage } from './pages/ai/AiSettingsPage';
-import { AiRequestsPage, AiStatsPage } from './pages/ai/AiUsage';
-import { AnalysisPage } from './pages/ai/AnalysisPage';
-import { LabelsPage } from './pages/ai/LabelsPage';
-import { PromptsPage } from './pages/ai/PromptsPage';
-import { ChannelsPage } from './pages/ai/ChannelsPage';
-import { DeliveriesPage } from './pages/notify/DeliveriesPage';
-import { RulesPage } from './pages/ai/RulesPage';
+
+// 首页和登录页以外按需加载，首屏只下首页用到的代码
+const DashboardPage = lazy(() => import('./pages/DashboardPage').then((m) => ({ default: m.DashboardPage })));
+const MailPage = lazy(() => loadMailPage().then((m) => ({ default: m.MailPage })));
+const OAuthResultPage = lazy(() => import('./pages/OAuthResultPage').then((m) => ({ default: m.OAuthResultPage })));
+const OutboxPage = lazy(() => import('./pages/OutboxPage').then((m) => ({ default: m.OutboxPage })));
+const ReportsPage = lazy(() => import('./pages/ReportsPage').then((m) => ({ default: m.ReportsPage })));
+const ContactsPage = lazy(() => import('./pages/ContactsPage').then((m) => ({ default: m.ContactsPage })));
+const SubscriptionsPage = lazy(() => import('./pages/SubscriptionsPage').then((m) => ({ default: m.SubscriptionsPage })));
+const AboutPage = lazy(() => import('./pages/settings/AboutPage').then((m) => ({ default: m.AboutPage })));
+const ChangelogPage = lazy(() => import('./pages/settings/ChangelogPage').then((m) => ({ default: m.ChangelogPage })));
+const AccountsPage = lazy(() => import('./pages/settings/AccountsPage').then((m) => ({ default: m.AccountsPage })));
+const AppearancePage = lazy(() => import('./pages/settings/AppearancePage').then((m) => ({ default: m.AppearancePage })));
+const LanguagePage = lazy(() => import('./pages/settings/LanguagePage').then((m) => ({ default: m.LanguagePage })));
+const OAuthAppsPage = lazy(() => import('./pages/settings/OAuthAppsPage').then((m) => ({ default: m.OAuthAppsPage })));
+const ProxiesPage = lazy(() => import('./pages/settings/ProxiesPage').then((m) => ({ default: m.ProxiesPage })));
+const SecurityBrandsPage = lazy(() => import('./pages/ai/security/BrandsPage').then((m) => ({ default: m.SecurityBrandsPage })));
+const SecurityModePage = lazy(() => import('./pages/ai/security/ModePage').then((m) => ({ default: m.SecurityModePage })));
+const SecurityRulesPage = lazy(() => import('./pages/ai/security/RulesPage').then((m) => ({ default: m.SecurityRulesPage })));
+const SecurityTrustedPage = lazy(() => import('./pages/ai/security/TrustedPage').then((m) => ({ default: m.SecurityTrustedPage })));
+const ApiKeysPage = lazy(() => import('./pages/settings/ApiKeysPage').then((m) => ({ default: m.ApiKeysPage })));
+const McpConnectPage = lazy(() => import('./pages/settings/McpConnectPage').then((m) => ({ default: m.McpConnectPage })));
+const loadMcpAuthorizationsPage = () => import('./pages/settings/McpOAuthPages');
+const McpAuthorizationsPage = lazy(() => loadMcpAuthorizationsPage().then((m) => ({ default: m.McpAuthorizationsPage })));
+const McpOAuthSettingsPage = lazy(() => loadMcpAuthorizationsPage().then((m) => ({ default: m.McpOAuthSettingsPage })));
+const AuditLogsPage = lazy(() => import('./pages/settings/AuditLogsPage').then((m) => ({ default: m.AuditLogsPage })));
+const AiSettingsPage = lazy(() => import('./pages/ai/AiSettingsPage').then((m) => ({ default: m.AiSettingsPage })));
+const loadAiRequestsPage = () => import('./pages/ai/AiUsage');
+const AiRequestsPage = lazy(() => loadAiRequestsPage().then((m) => ({ default: m.AiRequestsPage })));
+const AiStatsPage = lazy(() => loadAiRequestsPage().then((m) => ({ default: m.AiStatsPage })));
+const AnalysisPage = lazy(() => import('./pages/ai/AnalysisPage').then((m) => ({ default: m.AnalysisPage })));
+const LabelsPage = lazy(() => import('./pages/ai/LabelsPage').then((m) => ({ default: m.LabelsPage })));
+const PromptsPage = lazy(() => import('./pages/ai/PromptsPage').then((m) => ({ default: m.PromptsPage })));
+const ChannelsPage = lazy(() => import('./pages/ai/ChannelsPage').then((m) => ({ default: m.ChannelsPage })));
+const DeliveriesPage = lazy(() => import('./pages/notify/DeliveriesPage').then((m) => ({ default: m.DeliveriesPage })));
+const RulesPage = lazy(() => import('./pages/ai/RulesPage').then((m) => ({ default: m.RulesPage })));
 
 type AuthStatus = { needsSetup: boolean; user: CurrentUser | null };
 
+/** 首次打开时 index.html 已经和脚本并行发出了请求，直接用；之后（或它失败时）照常请求 */
+async function fetchAuthStatus() {
+  const early = window.__authStatus;
+  window.__authStatus = undefined;
+  return (early && (await early)) || api<AuthStatus>('/api/auth/status');
+}
+
 export function App() {
-  const status = useQuery({ queryKey: ['auth'], queryFn: () => api<AuthStatus>('/api/auth/status') });
+  const status = useQuery({ queryKey: ['auth'], queryFn: fetchAuthStatus });
   const userId = status.data?.user?.id;
   useEffect(() => {
     if (userId !== undefined) publishIdentity(userId);
@@ -60,7 +75,14 @@ export function App() {
   }, [ready]);
 
   // 授权结果页不经过登录，「登录已过期」这类错误也要能看到
-  if (pathname === '/oauth/result') return <OAuthResultPage />;
+  if (pathname === '/oauth/result')
+    return (
+      <LoadBoundary>
+        <Suspense fallback={null}>
+          <OAuthResultPage />
+        </Suspense>
+      </LoadBoundary>
+    );
 
   if (status.isPending) {
     return (

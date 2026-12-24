@@ -41,6 +41,16 @@
         } catch (e) {}
       })();
     </script>
+    <script>
+      // 登录状态和脚本并行请求，省一次往返（App.tsx 取用）
+      window.__authStatus = fetch('/api/auth/status', { headers: { 'x-damail': '1' }, credentials: 'same-origin' })
+        .then(function (r) {
+          return r.ok ? r.json() : null;
+        })
+        .catch(function () {
+          return null;
+        });
+    </script>
     <style>
       /* 启动画面：脚本加载、确认登录状态期间显示，由 src/lib/splash.ts 移除；底色同 <html>（上面的脚本按明暗设置） */
       #splash {
