@@ -2,11 +2,12 @@ import { and, eq, gte, inArray, notInArray, sql } from 'drizzle-orm';
 import type { FetchMessageObject, ImapFlow, MailboxObject } from 'imapflow';
 import { config, pollIntervalMsOf } from '../config.js';
 import { db } from '../db/index.js';
-import { accounts, folders, messages, type Folder } from '../db/schema.js';
+import { accounts, folders, messages, removedMessages, type Folder, type RemovedMessage } from '../db/schema.js';
 import { accountCredentials, isReauthRequired } from '../services/oauth.js';
 import { proxyUrlById } from '../services/proxy.js';
 import { bus, newMessagesEvent } from '../lib/events.js';
 import { ingestMessage } from '../services/ingest.js';
+import { removedIn, removeMissing } from '../services/removed-messages.js';
 import { isRecentMessage, onNewMessage } from '../services/pipeline.js';
 import { movedSince, moveMark } from '../lib/moving.js';
 import { createImapClient, describeImapError, fillSpecialUse } from './imap.js';
@@ -49,6 +50,8 @@ export class AccountWorker {
   private syncedClient: ImapFlow | null = null;
   /** 上次同步垃圾邮件时的 UIDNEXT，STATUS 返回的值变了才去同步 */
   private junkUidNext: number | undefined;
+  /** 服务器有、本地没有，但不用补的 UID（早于同步范围，或数据有问题无法入库），按文件夹记录，免得每轮重查 */
+  private skippedUids = new Map<number, Set<number>>();
 
   constructor(readonly accountId: number) {
     this.status = new StatusReporter(accountId);
@@ -309,6 +312,8 @@ export class AccountWorker {
         phase = 'reset';
         // UIDVALIDITY 变化：服务器重建了文件夹，本地缓存全部作废
         await db.delete(messages).where(eq(messages.folderId, folder.id));
+        await db.delete(removedMessages).where(eq(removedMessages.folderId, folder.id));
+        this.skippedUids.delete(folder.id);
         lastUid = 0;
         modseq = null;
       }
@@ -343,11 +348,10 @@ export class AccountWorker {
       }
 
       const hasLocal = await db.$count(messages, eq(messages.folderId, folder.id));
-      if (hasLocal) {
-        await this.syncFlags(client, folder, mb, modseq);
-        if (reconcile) removed = await this.reconcileDeletions(client, folder);
-        if (isGmailAllMail(folder)) await this.markArchived(client, folder);
-      }
+      if (hasLocal) await this.syncFlags(client, folder, mb, modseq);
+      // 本地已经空了也要核对：可能是服务器漏报了整个文件夹
+      if (reconcile) removed = await this.reconcile(client, folder, maxUid);
+      if (hasLocal && isGmailAllMail(folder)) await this.markArchived(client, folder);
 
       const unread = await db.$count(messages, and(eq(messages.folderId, folder.id), eq(messages.seen, false)));
       await db
@@ -435,7 +439,7 @@ export class AccountWorker {
   private syncDays = 90;
 
   /** 新邮件从新到旧分批下载，首次回溯时最新邮件最先可见；已入库的 UID 会跳过，中断后可续传 */
-  private async downloadNew(client: ImapFlow, folder: Folder, uids: number[], phase: SyncPhase): Promise<boolean> {
+  private async downloadNew(client: ImapFlow, folder: Folder, uids: number[], phase: SyncPhase, removed?: Map<number, RemovedMessage>): Promise<boolean> {
     if (!uids.length) return true;
     const { notify, automate } = arrivalPolicy('imap', folder, phase);
     const sorted = [...uids].sort((a, b) => b - a);
@@ -471,6 +475,7 @@ export class AccountWorker {
         if (!msg.source) continue;
         // 邮件数据本身有问题（重试也会失败）时只跳过这一封，否则后面的新邮件永远进不来；
         // 其他错误（数据库断开、磁盘写满等）照常抛出，中断本次同步、不推进 lastUid，下次重试
+        const before = removed?.get(msg.uid);
         let row: Awaited<ReturnType<typeof ingestMessage>>;
         try {
           row = await ingestMessage({
@@ -483,12 +488,16 @@ export class AccountWorker {
             size: msg.size,
             truncated,
             gmThreadId: client.capabilities.has('X-GM-EXT-1') ? msg.threadId : undefined,
+            removed: before,
           });
         } catch (err) {
           if (!isMessageDataError(err)) throw err;
           console.warn(`[sync:${this.accountId}] ${folder.path} uid=${msg.uid} 邮件数据无法入库，已跳过：`, errorMessage(err));
+          this.skip(folder.id, [msg.uid]);
           continue;
         }
+        // 重新出现的邮件之前已经处理过，不再提醒和执行规则
+        if (before) continue;
         if (notify && row.inserted && !row.seen && isRecentMessage(row.date)) incoming.push(row);
         if (automate && row.inserted) await onNewMessage(row.id, row.date);
       }
@@ -546,33 +555,68 @@ export class AccountWorker {
     }
   }
 
-  /** 删除检测：本地 UID 中服务器已不存在的，视为已删除/移走 */
-  private async reconcileDeletions(client: ImapFlow, folder: Folder): Promise<number> {
+  private skip(folderId: number, uids: number[]) {
+    const set = this.skippedUids.get(folderId) ?? new Set();
+    for (const u of uids) set.add(u);
+    this.skippedUids.set(folderId, set);
+  }
+
+  /**
+   * 和服务器核对 lastUid 以内的邮件，返回移除的数量：
+   * - 本地有、服务器没有的，视为已删除或移走
+   * - 服务器有、本地没有的，补下载。服务器会暂时漏报邮件，增量同步只看新的 UID，不补就再也不会回来
+   */
+  private async reconcile(client: ImapFlow, folder: Folder, lastUid: number): Promise<number> {
     const [{ min } = { min: null }] = await db
       .select({ min: sql<number | null>`min(${messages.uid})` })
       .from(messages)
       .where(eq(messages.folderId, folder.id));
-    if (min === null) return 0;
+    const before = await removedIn(folder.id);
+    if (min === null && !before.size) return 0;
+    const from = [...before.keys()].reduce((a, b) => Math.min(a, b), min === null ? Infinity : Number(min));
     const mark = moveMark();
-    const serverUids = await client.search({ uid: `${min}:*` }, { uid: true });
-    // 服务器拒绝搜索（NO / BAD）时 imapflow 返回 false，不代表文件夹是空的：跳过这次检测，否则会删光本地邮件，且游标不回退、不会再下载
+    const serverUids = await client.search({ uid: `${from}:*` }, { uid: true });
+    // 服务器拒绝搜索（NO / BAD）时 imapflow 返回 false，不代表文件夹是空的
     if (!serverUids) {
-      console.warn(`[sync:${this.accountId}] ${folder.path}: 服务器拒绝搜索，跳过本次删除检测`);
+      console.warn(`[sync:${this.accountId}] ${folder.path}: 服务器拒绝搜索，跳过本次核对`);
       return 0;
     }
-    const res = await db
-      .delete(messages)
-      .where(
-        and(
-          eq(messages.folderId, folder.id),
-          gte(messages.uid, Number(min)),
-          // 以单个数组参数传入，避免 UID 很多时超出 PG 参数上限
-          sql`${messages.uid} <> ALL(${sql.param(serverUids)}::bigint[])`,
-          notMovedSince(mark),
-        ),
-      );
-    if (res.rowCount) bus.publish({ type: 'messages.updated', accountId: this.accountId, folderId: folder.id });
-    return res.rowCount ?? 0;
+    const removed = await removeMissing(
+      and(
+        eq(messages.folderId, folder.id),
+        gte(messages.uid, from),
+        // 以单个数组参数传入，避免 UID 很多时超出 PG 参数上限
+        sql`${messages.uid} <> ALL(${sql.param(serverUids)}::bigint[])`,
+        notMovedSince(mark),
+      )!,
+    );
+    if (removed) {
+      console.log(`[sync:${this.accountId}] ${folder.path}: 服务器上少了 ${removed} 封，已从本地移除`);
+      bus.publish({ type: 'messages.updated', accountId: this.accountId, folderId: folder.id });
+    }
+    await this.refill(client, folder, serverUids.filter((u) => u >= from && u <= lastUid), before);
+    return removed;
   }
 
+  /** 补下载服务器有、本地没有的邮件。之前移除过的直接补，其余的只补同步范围内的 */
+  private async refill(client: ImapFlow, folder: Folder, serverUids: number[], before: Map<number, RemovedMessage>) {
+    const local = await db.select({ uid: messages.uid }).from(messages).where(eq(messages.folderId, folder.id));
+    const have = new Set(local.map((r) => r.uid));
+    const skipped = this.skippedUids.get(folder.id);
+    const missing = serverUids.filter((u) => !have.has(u) && !skipped?.has(u));
+    if (!missing.length) return;
+    let uids = missing;
+    const unknown = missing.filter((u) => !before.has(u));
+    if (unknown.length && this.syncDays !== 0) {
+      const range = `${unknown.reduce((a, b) => Math.min(a, b))}:${unknown.reduce((a, b) => Math.max(a, b))}`;
+      const recent = await client.search({ uid: range, since: new Date(Date.now() - this.syncDays * 86400_000) }, { uid: true });
+      const inRange = new Set(recent || []);
+      // 搜索被拒绝时留到下一轮
+      if (recent) this.skip(folder.id, unknown.filter((u) => !inRange.has(u)));
+      uids = missing.filter((u) => before.has(u) || inRange.has(u));
+    }
+    if (!uids.length) return;
+    console.log(`[sync:${this.accountId}] ${folder.path}: 补下载 ${uids.length} 封本地缺少的邮件`);
+    await this.downloadNew(client, folder, uids, 'incremental', before);
+  }
 }

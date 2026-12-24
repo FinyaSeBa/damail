@@ -200,7 +200,7 @@ test('移动还没完成时，同步不会删掉本地邮件', async () => {
     await syncArchived();
     assert.deepEqual(await uids(), [2, 5]);
     server = server.filter((m) => m.uid !== 5);
-    await (await worker())['reconcileDeletions'](client as unknown as ImapFlow, await folder());
+    await (await worker())['reconcile'](client as unknown as ImapFlow, await folder(), (await folder()).lastUid);
     assert.deepEqual(await uids(), [2, 5]);
   });
   await syncArchived();
@@ -224,13 +224,13 @@ test('查询服务器之后才移动完的邮件，不会按旧结果删掉', as
     };
   };
   moveAfterSearch(60);
-  await w['reconcileDeletions'](client as unknown as ImapFlow, await folder());
+  await w['reconcile'](client as unknown as ImapFlow, await folder(), (await folder()).lastUid);
   assert.deepEqual(await uids(), [2, 60]);
   moveAfterSearch(61);
   await w['markArchived'](client as unknown as ImapFlow, await folder());
   assert.deepEqual(await uids(), [2, 61]);
   // 之后的同步照常核对
-  await w['reconcileDeletions'](client as unknown as ImapFlow, await folder());
+  await w['reconcile'](client as unknown as ImapFlow, await folder(), (await folder()).lastUid);
   assert.deepEqual(await uids(), [2]);
 });
 

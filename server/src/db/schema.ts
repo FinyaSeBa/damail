@@ -263,6 +263,31 @@ export const messages = pgTable(
   ],
 );
 
+/**
+ * 服务器上消失的邮件：保留 7 天，不含正文。服务器只是暂时漏报时，同一个 UID 重新出现后用它恢复，
+ * 见 services/removed-messages.ts
+ */
+export const removedMessages = pgTable(
+  'removed_messages',
+  {
+    folderId: integer()
+      .notNull()
+      .references(() => folders.id, { onDelete: 'cascade' }),
+    uid: bigint({ mode: 'number' }).notNull(),
+    // 原来的 messages.id，恢复时沿用
+    localId: bigint({ mode: 'number' }).notNull(),
+    // 邮件头里的 Message-ID，恢复前核对是不是同一封
+    messageId: text(),
+    threadId: text().notNull(),
+    // 表名 → 原来的行：AI 分析、安全检测和标签
+    data: jsonb().$type<Record<string, Record<string, unknown>[]>>().notNull(),
+    removedAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.folderId, t.uid] })],
+);
+
+export type RemovedMessage = typeof removedMessages.$inferSelect;
+
 // 旧通知、报告中的会话链接在合并后仍可打开。映射始终直接指向当前会话。
 export const threadAliases = pgTable(
   'thread_aliases',

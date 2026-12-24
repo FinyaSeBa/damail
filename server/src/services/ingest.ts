@@ -7,13 +7,14 @@ import { convert as htmlToText } from 'html-to-text';
 import { simpleParser, type AddressObject, type ParsedMail } from 'mailparser';
 import { config } from '../config.js';
 import { db } from '../db/index.js';
-import { messages, threadAliases, type Address, type AttachmentMeta, type Message } from '../db/schema.js';
+import { messages, threadAliases, type Address, type AttachmentMeta, type Message, type RemovedMessage } from '../db/schema.js';
 import { sha256 } from '../lib/crypto.js';
 import { withBodyUnsubscribe } from '../lib/body-unsubscribe.js';
 import { parseListHeaders } from '../lib/list-headers.js';
 import { stripNul } from '../lib/strip-nul.js';
 import { ActionError } from './actions.js';
 import { markRawInUse } from './raw-gc.js';
+import { restoreRemoved } from './removed-messages.js';
 import { L } from '../i18n/index.js';
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -30,6 +31,8 @@ export type IncomingMessage = {
   size?: number;
   truncated?: boolean;
   gmThreadId?: string;
+  /** 服务器曾经漏报、现在重新出现的邮件：沿用原来的 ID 和会话，恢复标签和分析结果 */
+  removed?: RemovedMessage;
 };
 
 const parseOptions = { skipTextToHtml: true, skipImageLinks: true, keepCidLinks: true } as const;
@@ -143,7 +146,7 @@ export async function restoreMessageContent(message: Message, source: Buffer): P
  * 归并会话：Gmail 直接用服务器给的 X-GM-THRID；
  * 其他服务商按 Message-ID / In-Reply-To / References 关联，必要时合并已有会话。
  */
-async function resolveThreadId(tx: Tx, accountId: number, messageId: string | null, refs: string[], gmThreadId?: string): Promise<string> {
+async function resolveThreadId(tx: Tx, accountId: number, messageId: string | null, refs: string[], gmThreadId?: string, previous?: string): Promise<string> {
   if (gmThreadId) return `gm:${accountId}:${gmThreadId}`;
   const conds = [];
   if (refs.length) {
@@ -156,7 +159,9 @@ async function resolveThreadId(tx: Tx, accountId: number, messageId: string | nu
     conds.push(sql`${messages.references} @> ARRAY[${messageId}]::text[]`);
     conds.push(sql`${messages.messageId} = ${messageId}`);
   }
-  if (!conds.length) return randomUUID();
+  // 没有关联邮件时，重新出现的邮件沿用原来的会话，旧链接仍然有效
+  const alone = previous ?? randomUUID();
+  if (!conds.length) return alone;
 
   // 同一邮箱的多个文件夹可能并发入库。先等前一封提交，再检查是否已经有共同引用。
   await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('damail:thread'), ${accountId}::int)`);
@@ -164,7 +169,7 @@ async function resolveThreadId(tx: Tx, accountId: number, messageId: string | nu
     .selectDistinct({ threadId: messages.threadId })
     .from(messages)
     .where(and(eq(messages.accountId, accountId), sql`${messages.threadId} NOT LIKE 'gm:%'`, sql`(${sql.join(conds, sql` OR `)})`));
-  if (!rows.length) return randomUUID();
+  if (!rows.length) return alone;
 
   const [chosen, ...others] = rows.map((r) => r.threadId).sort();
   if (others.length) {
@@ -230,7 +235,9 @@ export async function ingestMessage(input: IncomingMessage) {
     .slice(0, 30000);
 
   return db.transaction(async (tx) => {
-    const threadId = await resolveThreadId(tx, input.accountId, messageId, refs, input.gmThreadId);
+    // Message-ID 对不上就不是同一封，按普通邮件入库
+    const removed = input.removed?.messageId === messageId ? input.removed : undefined;
+    const threadId = await resolveThreadId(tx, input.accountId, messageId, refs, input.gmThreadId, removed?.threadId);
     const values = stripNul({
       accountId: input.accountId,
       folderId: input.folderId,
@@ -262,15 +269,15 @@ export async function ingestMessage(input: IncomingMessage) {
       listInfo: withBodyUnsubscribe(parseListHeaders(input.source), { subject, inReplyTo, htmlBody: html, textBody: text }),
       searchText,
     });
-    const [row] = await tx
-      .insert(messages)
-      .values(values)
+    const insert = removed ? tx.insert(messages).overridingSystemValue().values({ ...values, id: removed.localId }) : tx.insert(messages).values(values);
+    const [row] = await insert
       .onConflictDoUpdate({
         target: [messages.folderId, messages.uid],
         set: { flags: values.flags, seen: values.seen, flagged: values.flagged, answered: values.answered },
       })
       // xmax = 0 说明这一行是新插入的，而不是冲突后更新的
       .returning({ id: messages.id, inserted: sql<boolean>`(xmax = 0)` });
+    if (removed && row!.inserted) await restoreRemoved(tx, removed);
     return { ...row!, date, seen: values.seen, threadId, sender: values.fromName?.trim() || values.fromAddress || '', subject: values.subject };
   });
 }
