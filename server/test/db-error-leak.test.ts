@@ -47,13 +47,16 @@ async function assertSyncError(accountId: number, logs: string[]) {
   assertClean(account!.lastError!, 'last_error');
   assert.match(account!.lastError!, /23503.*messages_folder_id/);
 
-  // emitEvent 是异步发出的，等它把任务写进队列
-  await new Promise((r) => setTimeout(r, 100));
   const { jobs } = env.schema;
-  const notices = await env.db
-    .select()
-    .from(jobs)
-    .where(and(eq(jobs.type, 'notify'), sql`(${jobs.payload}->'notice'->'data'->>'accountId')::int = ${accountId}`));
+  const find = () =>
+    env.db
+      .select()
+      .from(jobs)
+      .where(and(eq(jobs.type, 'notify'), sql`(${jobs.payload}->'notice'->'data'->>'accountId')::int = ${accountId}`));
+  // emitEvent 是异步发出的，写进队列要多久取决于数据库：先等到有，再多等一会儿确认没有多发
+  for (const end = Date.now() + 10_000; !(await find()).length && Date.now() < end; ) await new Promise((r) => setTimeout(r, 20));
+  await new Promise((r) => setTimeout(r, 100));
+  const notices = await find();
   assert.equal(notices.length, 1);
   assertClean(JSON.stringify(notices[0]!.payload), '异常通知');
   assert.equal((notices[0]!.payload.notice as { body: string }).body, account!.lastError);
