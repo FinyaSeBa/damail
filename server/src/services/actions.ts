@@ -123,16 +123,23 @@ export async function setFlags(scope: Scope, ids: number[], patch: FlagPatch) {
         error ??= res.error;
       }
     } else {
+      const done: Target[] = [];
       const ok = await withImapFolder(g.accountId, g, async (client) => {
-        for (const part of chunks(g.rows.map((r) => r.uid))) {
-          if (add.length) await client.messageFlagsAdd(part, add, { uid: true });
-          if (remove.length) await client.messageFlagsRemove(part, remove, { uid: true });
+        for (const part of chunks(g.rows)) {
+          const uids = part.map((r) => r.uid);
+          // 服务器拒绝、或文件夹不支持这个标记时 imapflow 返回 false，不抛错
+          const added = !add.length || (await client.messageFlagsAdd(uids, add, { uid: true }));
+          const removed = !remove.length || (await client.messageFlagsRemove(uids, remove, { uid: true }));
+          // 有的服务器不支持「已回复」，和 Graph 一样只在本地记录
+          if ((added && removed) || (patch.seen === undefined && patch.flagged === undefined)) done.push(...part);
         }
       });
       if (!ok) {
         error ??= await folderRebuilt(g.accountId);
         continue;
       }
+      if (done.length < g.rows.length) error ??= imapRejected(g.rows.length - done.length);
+      rows = done;
     }
     if (!rows.length) continue;
     const rowIds = rows.map((r) => r.id);

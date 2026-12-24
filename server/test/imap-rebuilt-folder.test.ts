@@ -12,6 +12,8 @@ const scope = { accountIds: null };
 /** 服务器上每个文件夹现在的 UIDVALIDITY 和里面的 UID */
 let server: Record<string, { uidValidity?: bigint; uids: number[] }>;
 let writes: string[];
+/** 服务器是否接受标记 */
+let accept = true;
 let opens: string[];
 
 const inbox = () => env.messages.work.folderId;
@@ -38,8 +40,9 @@ function mockImap(t: TestContext) {
     return { release() {} };
   });
   t.mock.method(proto, 'mailboxOpen', async function (this: any, path: string) { open(this, path); });
-  t.mock.method(proto, 'messageFlagsAdd', write('flag', true));
-  t.mock.method(proto, 'messageFlagsRemove', write('unflag', true));
+  const flag = (name: string) => async function (this: any, uids: number[]) { await write(name, true).call(this, uids); return accept; };
+  t.mock.method(proto, 'messageFlagsAdd', flag('flag'));
+  t.mock.method(proto, 'messageFlagsRemove', flag('unflag'));
   t.mock.method(proto, 'messageMove', write('move', { uidMap: new Map([[1, 501], [2, 502]]) }));
   t.mock.method(proto, 'messageDelete', write('delete', true));
 }
@@ -79,7 +82,11 @@ before(async () => {
   const [row] = await env.db.insert(folders).values({ accountId: env.accounts.work.id, path: 'Trash', name: 'Trash', specialUse: '\\Trash', syncEnabled: true }).returning();
   trash = row!.id;
 });
-after(() => env?.close());
+after(async () => {
+  // 写连接空闲 60 秒才会自己关，不关测试进程退不出
+  await (await import('../src/sync/imap-writer.js')).closeImapWriters();
+  await env?.close();
+});
 beforeEach(async () => {
   const { closeImapWriters } = await import('../src/sync/imap-writer.js');
   await closeImapWriters();
@@ -89,6 +96,7 @@ beforeEach(async () => {
   }
   server = { INBOX: { uidValidity: 1n, uids: [1, 2] }, Trash: { uidValidity: 1n, uids: [1, 2] } };
   writes = [];
+  accept = true;
   opens = [];
   await sync(inbox());
   await sync(trash);
@@ -174,4 +182,16 @@ test('收件箱首次同步中断后，剩下的历史邮件不提醒、不执�
   await sync(inbox());
   assert.equal((await local(inbox())).length, 30);
   assert.equal(await env.db.$count(jobs, eq(jobs.type, 'process_message')), 0);
+});
+
+test('服务器拒绝修改已读、星标：本地不变并报错；不支持「已回复」时只在本地记录', async (t) => {
+  mockImap(t);
+  const { setFlags } = await import('../src/services/actions.js');
+  const [m] = await local(inbox());
+  accept = false;
+  await assert.rejects(setFlags(scope, [m!.id], { seen: true }), (err: any) => err.status === 409 && /没有完成 1 封/.test(err.message));
+  await assert.rejects(setFlags(scope, [m!.id], { flagged: true }), /没有完成 1 封/);
+  assert.deepEqual((await local(inbox()))[0], m);
+  await setFlags(scope, [m!.id], { answered: true });
+  assert.equal((await local(inbox()))[0]!.answered, true);
 });
