@@ -130,13 +130,16 @@ It needs Android 12 or later. Install it from [GitHub Releases](https://github.c
 
 The app signs in with your DaMail password and gets the same access as the web app, so install it only if you trust it. If you lose the phone, change your password in the web app to sign it out, and delete its channel under **Notifications → Channels** so that it stops receiving notifications.
 
-With DaMail v0.7.0 or later, the app can receive new mail notifications in real time over Web Push, even when it is in the background:
+With DaMail v0.7.0 or later, the app can receive new mail notifications in real time over Web Push, even when it is in the background. What you need depends on the phone:
 
-1. Install a [UnifiedPush](https://unifiedpush.org/) distributor on your phone: [gCompat-UP](https://codeberg.org/UnifiedPush/fcm-distributor) if it has Google Play services, or [ntfy](https://ntfy.sh/) on any phone
-2. In the app, open **Settings → Notifications**, turn on **New mail** and tap **UnifiedPush**
-3. In the web app, a channel named `DaMail Android · <phone model>` appears under **Notifications → Channels**. Use **Send test** to check that it works
+- **With Google Play services** (app version 1.3.1 or later): sign in and allow notifications. The app sets up push by itself, without another app
+- **Without Google Play services**: install a [UnifiedPush](https://unifiedpush.org/) distributor such as [ntfy](https://ntfy.sh/), then open **Settings → Notifications** in the app, turn on **New mail** and tap **UnifiedPush**
 
-Your server must be able to reach the push service (Google FCM for gCompat-UP, or the ntfy server). Without a distributor, the app checks for new mail about every 15 minutes. See [Web Push (UnifiedPush)](/docs/automation/notifications/#web-push-unifiedpush) for details.
+In the web app, a channel named `DaMail Android · <phone model>` then appears under **Notifications → Channels**. Use **Send test** to check that it works.
+
+On OnePlus and OPPO phones (ColorOS), also allow the app to auto-start in the system settings. Otherwise notifications stop when you swipe it away from the recent apps, until you open it again.
+
+Your server must be able to reach the push service (Google FCM with Google Play services, or the ntfy server). Without push, the app checks for new mail about every 15 minutes. See [Web Push (UnifiedPush)](/docs/automation/notifications/#web-push-unifiedpush) for details.
 
 ## Desktop notifications
 

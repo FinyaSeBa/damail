@@ -130,13 +130,16 @@ location / {
 
 应用使用 DaMail 账号密码登录，拥有和网页版相同的权限，请确认信任后再安装。手机丢失时，请在网页上修改密码，让它下线，并在「通知 → 通知渠道」里删除它的渠道，避免它继续收到通知。
 
-DaMail v0.7.0 及以上版本支持通过 Web Push 向它实时推送新邮件通知，应用在后台时也能收到：
+DaMail v0.7.0 及以上版本支持通过 Web Push 向它实时推送新邮件通知，应用在后台时也能收到。设置方法取决于手机：
 
-1. 在手机上安装一个 [UnifiedPush](https://unifiedpush.org/) 分发器：有 Google Play 服务的手机用 [gCompat-UP](https://codeberg.org/UnifiedPush/fcm-distributor)，[ntfy](https://ntfy.sh/) 则在任何手机上都能用
-2. 在应用的「设置 → 通知」中打开「新邮件」，再点「UnifiedPush」
-3. 网页的「通知 → 通知渠道」里会出现名为 `DaMail Android · <机型>` 的渠道，可以点「发送测试」确认能收到
+- **有 Google Play 服务**（应用 1.3.1 及以上版本）：登录并允许通知即可。应用会自动设置好推送，不需要另装应用
+- **没有 Google Play 服务**：先安装一个 [UnifiedPush](https://unifiedpush.org/) 分发器，例如 [ntfy](https://ntfy.sh/)，再到应用的「设置 → 通知」中打开「新邮件」，点「UnifiedPush」
 
-服务器需要能访问推送服务（gCompat-UP 用的是 Google FCM，ntfy 用的是 ntfy 服务器）。没有安装分发器时，应用大约每 15 分钟检查一次新邮件。详见 [Web Push（UnifiedPush）](/zh/docs/automation/notifications/#web-pushunifiedpush)。
+之后网页的「通知 → 通知渠道」里会出现名为 `DaMail Android · <机型>` 的渠道，可以点「发送测试」确认能收到。
+
+一加和 OPPO 手机（ColorOS）还需要在系统设置里允许应用「自启动」，否则把它从最近任务里划掉后就收不到通知，直到再次打开应用。
+
+服务器需要能访问推送服务（有 Google Play 服务时是 Google FCM，用 ntfy 时是 ntfy 服务器）。没有推送时，应用大约每 15 分钟检查一次新邮件。详见 [Web Push（UnifiedPush）](/zh/docs/automation/notifications/#web-pushunifiedpush)。
 
 ## 桌面通知
 
