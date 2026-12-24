@@ -59,7 +59,7 @@ curl -fsSL https://damail.app/install.sh | DAMAIL_PUBLIC_URL=https://mail.exampl
 
 **务必备份 `damail/.env`**，里面的 `MASTER_KEY` 用来加密邮箱凭证。以后升级只需再运行一次安装命令：`.env` 不会被改动，数据库迁移在启动时自动完成。
 
-安装选项、用 Docker Compose 手动安装、HTTPS 和反向代理见[快速开始](https://damail.app/zh/docs/quick-start/)。
+安装选项、用 Docker Compose 手动安装、HTTPS 和反向代理见[快速开始](https://damail.app/zh/docs/quick-start/)。服务器上不能用 Docker 时，见[不用 Docker 部署](https://damail.app/zh/docs/manual-install/)。
 
 ## 接入 AI Agent
 
@@ -122,7 +122,7 @@ claude mcp add --transport http damail https://mail.example.com/mcp \
 
 | 分类 | 页面 |
 |---|---|
-| 开始 | [介绍](https://damail.app/zh/docs/) · [快速开始](https://damail.app/zh/docs/quick-start/) · [配置](https://damail.app/zh/docs/configuration/) · [代理设置](https://damail.app/zh/docs/proxies/) · [升级](https://damail.app/zh/docs/upgrade/) |
+| 开始 | [介绍](https://damail.app/zh/docs/) · [快速开始](https://damail.app/zh/docs/quick-start/) · [不用 Docker 部署](https://damail.app/zh/docs/manual-install/) · [配置](https://damail.app/zh/docs/configuration/) · [代理设置](https://damail.app/zh/docs/proxies/) · [升级](https://damail.app/zh/docs/upgrade/) |
 | 使用 | [接入邮箱](https://damail.app/zh/docs/mailboxes/) · [收发邮件](https://damail.app/zh/docs/mail/) · [钓鱼邮件检测](https://damail.app/zh/docs/phishing/) · [订阅管理](https://damail.app/zh/docs/subscriptions/) · [搜索语法](https://damail.app/zh/docs/search/) |
 | AI 功能 | [模型配置](https://damail.app/zh/docs/ai/models/) · [邮件分析](https://damail.app/zh/docs/ai/analysis/) · [分类与标签](https://damail.app/zh/docs/ai/labels/) · [AI 搜索](https://damail.app/zh/docs/ai/search/) · [AI 助手](https://damail.app/zh/docs/ai/assistant/) · [邮件翻译](https://damail.app/zh/docs/ai/translate/) · [用量与费用](https://damail.app/zh/docs/ai/usage/) |
 | 自动化 | [收信规则](https://damail.app/zh/docs/automation/rules/) · [通知渠道](https://damail.app/zh/docs/automation/notifications/) · [日报周报与统计](https://damail.app/zh/docs/automation/reports/) · [等回复与跟进提醒](https://damail.app/zh/docs/automation/follow-ups/) |
@@ -193,7 +193,7 @@ GreenMail 容器提供本地测试邮箱，开发全程不需要真实邮箱。�
 
 ## 安全
 
-请**不要**在公开 Issue 中报告安全问题，请通过 [GitHub 私密漏洞报告](https://github.com/gopkg-dev/damail/security/advisories/new)提交，我们会尽快回复。
+请**不要**在公开 Issue 中报告安全问题，请通过 [GitHub 私密漏洞报告](https://github.com/gopkg-dev/damail/security/advisories/new)提交，我们会尽快回复。支持的版本和处理流程见[安全政策](SECURITY.md)。
 
 ## 社区
 

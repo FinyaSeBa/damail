@@ -5,7 +5,7 @@ description: Environment variables
 
 Most settings live in the web app (mailboxes, models, rules, notification channels, OAuth). Environment variables only cover what the server needs to start.
 
-With the repository's `docker-compose.yml`, put these in the `.env` file next to it.
+With the repository's `docker-compose.yml`, put these in the `.env` file next to it. If you don't use Docker, see [Install without Docker](/docs/manual-install/#3-configure).
 
 ## Basics
 
@@ -18,7 +18,7 @@ With the repository's `docker-compose.yml`, put these in the `.env` file next to
 | `DAMAIL_BIND` | `127.0.0.1` | Address Compose binds the port to. Set `0.0.0.0` to serve directly without a reverse proxy |
 | `DAMAIL_PORT` | `8787` | Host port Compose maps to |
 | `DAMAIL_VERSION` | `latest` | Image version, e.g. `v0.2.0` |
-| `DATABASE_URL` | — | Your own PostgreSQL instead of the bundled one (needs the `pg_trgm` extension) |
+| `DATABASE_URL` | — | Your own PostgreSQL instead of the bundled one (15 or later, with the `pg_trgm` extension) |
 
 ## Sync and sending
 

@@ -8,6 +8,8 @@ description: 用 Docker Compose 部署 DaMail
 - 一台能长期运行的服务器，装好 Docker 和 Docker Compose
 - 一个域名和 HTTPS 反向代理（Caddy / Nginx 等）；只在本机试用可以跳过
 
+服务器上不能用 Docker 时，见[不用 Docker 部署](/zh/docs/manual-install/)。
+
 :::tip[服务器放在哪里]
 国内服务器连不上 Gmail；海外服务器登录 QQ / 163 可能触发异地登录风控。国内外邮箱混用时，建议放在香港、新加坡或日本。
 :::

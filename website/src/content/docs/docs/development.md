@@ -5,7 +5,7 @@ description: Set up a dev environment, project layout and tests
 
 ## Setup
 
-You need Node 22+, pnpm and Docker.
+You need Node 22+, pnpm and Docker. Use the pnpm version in `packageManager` in `package.json`; `corepack enable` picks it for you.
 
 ```bash
 git clone https://github.com/gopkg-dev/damail.git && cd damail
