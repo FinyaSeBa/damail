@@ -1171,6 +1171,10 @@ async function missingToolScopes(req: Request, auth: AuthContext): Promise<OAuth
 
 /** 无状态 Streamable HTTP：每个请求独立创建 server + transport */
 export const mcpRoutes = new Hono<AppEnv>().use(requireAuth('read', { oauth: true })).all('/', async (c) => {
+  // 无状态 Streamable HTTP 只接受 POST，避免 GET 建立的独立 SSE 流随请求结束立即关闭。
+  if (c.req.method !== 'POST') {
+    return c.body(null, 405, { Allow: 'POST' });
+  }
   const auth = c.var.auth;
   if (auth.kind === 'oauth' && config.mcpOAuth.scopeChallenge === 'http') {
     const missing = await missingToolScopes(c.req.raw, auth);
