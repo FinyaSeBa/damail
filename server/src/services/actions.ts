@@ -83,6 +83,9 @@ async function graphEach(g: Group, request: (remoteId: string) => BatchItem) {
   };
 }
 
+const imapRejected = (n: number) =>
+  L(`邮箱服务器没有完成 ${n} 封邮件的操作，这些邮件保持不变，请稍后重试`, `The mail server did not complete the operation on ${n} messages; they were left unchanged. Try again later`);
+
 /** 未读数写好之后再通知前端，否则前端可能读到旧的数字 */
 function publishUpdated(groups: Group[]) {
   for (const g of groups) bus.publish({ type: 'messages.updated', accountId: g.accountId, folderId: g.folderId });
@@ -192,6 +195,7 @@ async function moveNow(scope: Scope, ids: number[], target: MoveTarget) {
       continue;
     }
     const uidMap = new Map<number, number>();
+    const failed = new Set<number>();
     // Gmail 的「所有邮件」包含全部邮件，移到收件箱或标签其实是加标签，用复制，不会动到原件
     const addLabel = isGmailAllMail(g) && dest.specialUse !== '\\Trash' && dest.specialUse !== '\\Junk';
     await withImapWriter(g.accountId, async (client) => {
@@ -199,14 +203,26 @@ async function moveNow(scope: Scope, ids: number[], target: MoveTarget) {
       try {
         for (const part of chunks(g.rows.map((r) => r.uid))) {
           const res = await (addLabel ? client.messageCopy(part, dest.path, { uid: true }) : client.messageMove(part, dest.path, { uid: true }));
-          if (res && res.uidMap) for (const [from, to] of res.uidMap) uidMap.set(from, to);
+          // 服务器拒绝时 imapflow 返回 false，不抛错
+          if (!res) {
+            for (const uid of part) failed.add(uid);
+            continue;
+          }
+          for (const [from, to] of res.uidMap ?? []) uidMap.set(from, to);
+          // 服务器说成功、却没给出新 UID 的，看原文件夹里还在不在：还在就是没移走
+          const unsure = addLabel ? [] : part.filter((uid) => !uidMap.has(uid));
+          if (!unsure.length) continue;
+          const left = await client.search({ uid: unsure.join(',') }, { uid: true });
+          for (const uid of left || []) if (unsure.includes(uid)) failed.add(uid);
         }
       } finally {
         lock.release();
       }
     });
 
-    for (const r of g.rows) {
+    const done = g.rows.filter((r) => !failed.has(r.uid));
+    if (failed.size) error ??= imapRejected(failed.size);
+    for (const r of done) {
       const newUid = uidMap.get(r.uid);
       // 目标文件夹已同步且服务器返回了新 UID（UIDPLUS）时原地改写，否则删掉本地记录，等下次同步
       const archived = isGmailAllMail(dest);
@@ -221,7 +237,7 @@ async function moveNow(scope: Scope, ids: number[], target: MoveTarget) {
       }
       await db.delete(messages).where(and(eq(messages.id, r.id), eq(messages.folderId, g.folderId)));
     }
-    moved += g.rows.length;
+    moved += done.length;
     touched.add(g.folderId).add(dest.id);
   }
   if (touched.size) await refreshUnread([...touched]);
@@ -253,17 +269,19 @@ export async function deleteMessages(scope: Scope, ids: number[]) {
       deleted += res.ok.length;
       continue;
     }
+    const done: Target[] = [];
     await withImapWriter(g.accountId, async (client) => {
       const lock = await client.getMailboxLock(g.path);
       try {
-        for (const part of chunks(g.rows.map((r) => r.uid))) await client.messageDelete(part, { uid: true });
+        // 服务器拒绝时 imapflow 返回 false，不抛错
+        for (const part of chunks(g.rows)) if (await client.messageDelete(part.map((r) => r.uid), { uid: true })) done.push(...part);
       } finally {
         lock.release();
       }
     });
-    const rowIds = g.rows.map((r) => r.id);
-    await db.delete(messages).where(inArray(messages.id, rowIds));
-    deleted += g.rows.length;
+    if (done.length < g.rows.length) error ??= imapRejected(g.rows.length - done.length);
+    if (done.length) await db.delete(messages).where(inArray(messages.id, done.map((r) => r.id)));
+    deleted += done.length;
   }
   if (groups.length) await refreshUnread(groups.map((g) => g.folderId));
   publishUpdated(groups);

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, before, beforeEach, test, type TestContext } from 'node:test';
 import { and, eq } from 'drizzle-orm';
-import type { ImapFlow } from 'imapflow';
+import { ImapFlow } from 'imapflow';
 import { bus, type HubEvent } from '../src/lib/events.js';
 import { setup, type Env } from './helpers.js';
 
@@ -10,6 +10,7 @@ import { setup, type Env } from './helpers.js';
 let env: Env;
 let worker: InstanceType<(typeof import('../src/sync/account-worker.js'))['AccountWorker']>;
 const DAY = 86400_000;
+const scope = { accountIds: null };
 
 type Mail = { uid: number; days?: number; broken?: boolean };
 let server: Mail[];
@@ -185,4 +186,50 @@ test('文件夹重建后，旧 UID 的记录作废', async () => {
   assert.deepEqual(await uids(), [1, 2, 3, 4]);
   assert.notEqual((await row(2)).id, old);
   assert.deepEqual(await stash(), []);
+});
+
+test('移动和彻底删除：服务器没完成的保留在本地，也不算成功', async (t) => {
+  const { encryptSecret } = await import('../src/lib/crypto.js');
+  const { deleteMessages, moveMessages } = await import('../src/services/actions.js');
+  const { closeImapWriters } = await import('../src/sync/imap-writer.js');
+  const { accounts, folders } = env.schema;
+  await env.db.update(accounts).set({ secretEnc: encryptSecret('x') }).where(eq(accounts.id, env.accounts.work.id));
+  const [trash] = await env.db.insert(folders).values({ accountId: env.accounts.work.id, path: 'Trash', name: 'Trash', specialUse: '\\Trash', syncEnabled: true }).returning();
+  let move: unknown = false;
+  let left: number[] = [];
+  let del = false;
+  const proto = ImapFlow.prototype as any;
+  t.mock.method(proto, 'connect', async function (this: any) { this.usable = true; });
+  t.mock.method(proto, 'getMailboxLock', async () => ({ release() {} }));
+  t.mock.method(proto, 'messageMove', async () => move);
+  t.mock.method(proto, 'messageDelete', async () => del);
+  t.mock.method(proto, 'search', async () => left);
+  t.mock.method(proto, 'logout', async () => {});
+  t.after(closeImapWriters);
+  await sync();
+  const ids = (await local()).map((m) => m.id);
+
+  // 服务器拒绝
+  await assert.rejects(moveMessages(scope, ids, 'trash'), /4/);
+  assert.deepEqual(await uids(), [1, 2, 3, 4]);
+
+  // 服务器说成功，但有一封没移走：移走的照常处理
+  move = { uidMap: new Map([[1, 101], [2, 102]]) };
+  left = [4];
+  await assert.rejects(moveMessages(scope, ids, 'trash'), /1/);
+  assert.deepEqual(await uids(), [4]);
+
+  // 服务器不返回新 UID，但确实移走了
+  move = {};
+  left = [];
+  assert.equal((await moveMessages(scope, [ids[3]!], 'trash')).moved, 1);
+  assert.deepEqual(await uids(), []);
+
+  const inTrash = async () => (await env.db.query.messages.findMany({ where: eq(env.schema.messages.folderId, trash!.id) })).map((m) => m.id).sort((a, b) => a - b);
+  assert.deepEqual(await inTrash(), ids.slice(0, 2));
+  await assert.rejects(deleteMessages(scope, ids.slice(0, 2)), /2/);
+  assert.deepEqual(await inTrash(), ids.slice(0, 2));
+  del = true;
+  assert.equal((await deleteMessages(scope, ids.slice(0, 2))).deleted, 2);
+  assert.deepEqual(await inTrash(), []);
 });
