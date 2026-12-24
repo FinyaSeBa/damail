@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, rm, utimes, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { convert as htmlToText } from 'html-to-text';
@@ -9,10 +9,12 @@ import { config } from '../config.js';
 import { db } from '../db/index.js';
 import { messages, threadAliases, type Address, type AttachmentMeta, type Message } from '../db/schema.js';
 import { sha256 } from '../lib/crypto.js';
+import { isMessageDataError } from '../lib/db-errors.js';
 import { withBodyUnsubscribe } from '../lib/body-unsubscribe.js';
 import { parseListHeaders } from '../lib/list-headers.js';
 import { stripNul } from '../lib/strip-nul.js';
 import { ActionError } from './actions.js';
+import { enqueueMany, wakeJobs } from './jobs.js';
 import { markRawInUse } from './raw-gc.js';
 import { L } from '../i18n/index.js';
 
@@ -59,7 +61,15 @@ async function storeRaw(accountId: number, source: Buffer): Promise<string> {
     }
   }
   await mkdir(path.dirname(abs), { recursive: true });
-  await writeFile(abs, source);
+  // 先写临时文件再改名：中途出错或进程退出不会留下内容不全的 .eml 被之后当成已存在而复用
+  const tmp = `${abs}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(tmp, source);
+    await rename(tmp, abs);
+  } catch (err) {
+    await rm(tmp, { force: true });
+    throw err;
+  }
   return rel;
 }
 
@@ -139,59 +149,140 @@ export async function restoreMessageContent(message: Message, source: Buffer): P
   return updated;
 }
 
+/** 只有完整的邮件标识才用来按「共同引用」归并，忽略占位符 */
+const isSharedRef = (ref: string) => /^<[^<>@\s]+@[^<>@\s]+>$/.test(ref);
+
+/** 同一邮箱的多个文件夹可能并发入库。先等前一封提交，再检查是否已经有共同引用。 */
+const lockThreads = (tx: Tx, accountId: number) => tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('damail:thread'), ${accountId}::int)`);
+
+/** 把 others 这些会话并入 chosen */
+async function mergeThreads(tx: Tx, accountId: number, chosen: string, others: string[]) {
+  await tx
+    .update(threadAliases)
+    .set({ threadId: chosen })
+    .where(and(eq(threadAliases.accountId, accountId), inArray(threadAliases.threadId, others)));
+  await tx.insert(threadAliases).values(others.map((oldId) => ({ accountId, oldId, threadId: chosen })));
+  // 回复草稿可以改用其他邮箱发件，仍须跟随原邮件的会话。
+  await tx.execute(sql`
+    UPDATE drafts d SET thread_id = ${chosen}
+    WHERE d.thread_id = ANY(${sql.param(others)}::text[]) AND (
+      d.account_id = ${accountId} OR EXISTS (
+        SELECT 1 FROM messages m WHERE m.id = d.source_message_id AND m.account_id = ${accountId} AND m.thread_id = d.thread_id
+      )
+    )
+  `);
+  await tx
+    .update(messages)
+    .set({ threadId: chosen })
+    .where(and(eq(messages.accountId, accountId), inArray(messages.threadId, others)));
+}
+
 /**
  * 归并会话：Gmail 直接用服务器给的 X-GM-THRID；
  * 其他服务商按 Message-ID / In-Reply-To / References 关联，必要时合并已有会话。
  */
-async function resolveThreadId(tx: Tx, accountId: number, messageId: string | null, refs: string[], gmThreadId?: string): Promise<string> {
+async function resolveThreadId(tx: Tx, p: Prepared, newThreadId: () => string): Promise<string> {
+  const { accountId, gmThreadId } = p.input;
+  const { messageId, refs } = p;
   if (gmThreadId) return `gm:${accountId}:${gmThreadId}`;
   const conds = [];
   if (refs.length) {
     conds.push(sql`${messages.messageId} = ANY(${sql.param(refs)}::text[])`);
     // 同一事项的通知可能都只引用一个未投递或未同步的根邮件。仅匹配完整标识，忽略占位符。
-    const shared = refs.filter((ref) => /^<[^<>@\s]+@[^<>@\s]+>$/.test(ref));
+    const shared = refs.filter(isSharedRef);
     if (shared.length) conds.push(sql`${messages.references} && ${sql.param(shared)}::text[]`);
   }
   if (messageId) {
     conds.push(sql`${messages.references} @> ARRAY[${messageId}]::text[]`);
     conds.push(sql`${messages.messageId} = ${messageId}`);
   }
-  if (!conds.length) return randomUUID();
+  if (!conds.length) return newThreadId();
 
-  // 同一邮箱的多个文件夹可能并发入库。先等前一封提交，再检查是否已经有共同引用。
-  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('damail:thread'), ${accountId}::int)`);
+  await lockThreads(tx, accountId);
   const rows = await tx
     .selectDistinct({ threadId: messages.threadId })
     .from(messages)
     .where(and(eq(messages.accountId, accountId), sql`${messages.threadId} NOT LIKE 'gm:%'`, sql`(${sql.join(conds, sql` OR `)})`));
-  if (!rows.length) return randomUUID();
+  if (!rows.length) return newThreadId();
 
   const [chosen, ...others] = rows.map((r) => r.threadId).sort();
-  if (others.length) {
-    await tx
-      .update(threadAliases)
-      .set({ threadId: chosen })
-      .where(and(eq(threadAliases.accountId, accountId), inArray(threadAliases.threadId, others)));
-    await tx.insert(threadAliases).values(others.map((oldId) => ({ accountId, oldId, threadId: chosen! })));
-    // 回复草稿可以改用其他邮箱发件，仍须跟随原邮件的会话。
-    await tx.execute(sql`
-      UPDATE drafts d SET thread_id = ${chosen}
-      WHERE d.thread_id = ANY(${sql.param(others)}::text[]) AND (
-        d.account_id = ${accountId} OR EXISTS (
-          SELECT 1 FROM messages m WHERE m.id = d.source_message_id AND m.account_id = ${accountId} AND m.thread_id = d.thread_id
-        )
-      )
-    `);
-    await tx
-      .update(messages)
-      .set({ threadId: chosen })
-      .where(and(eq(messages.accountId, accountId), inArray(messages.threadId, others)));
-  }
+  if (others.length) await mergeThreads(tx, accountId, chosen!, others);
   return chosen!;
 }
 
-/** 返回本地邮件 ID；inserted 为 false 表示已存在（只更新了标记） */
-export async function ingestMessage(input: IncomingMessage) {
+/**
+ * resolveThreadId 的整批版本：一次取出所有可能相关的行，在内存里按入库顺序用并查集归并，
+ * 结果和逐封入库一致（每封只能看到已有邮件和排在它前面的邮件）
+ */
+async function resolveThreadIds(tx: Tx, batch: Prepared[], newThreadId: () => string) {
+  const { accountId } = batch[0]!.input;
+  const threaded = batch.filter((p) => !p.input.gmThreadId && (p.refs.length || p.messageId));
+  /** 被并掉的会话 → 并入的会话 */
+  const parent = new Map<string, string>();
+  const find = (id: string) => {
+    let root = id;
+    while (parent.has(root)) root = parent.get(root)!;
+    return root;
+  };
+  const byMessageId = new Map<string, Set<string>>();
+  const byRef = new Map<string, Set<string>>();
+  const put = (map: Map<string, Set<string>>, key: string, threadId: string) => {
+    const set = map.get(key);
+    if (set) set.add(threadId);
+    else map.set(key, new Set([threadId]));
+  };
+  const index = (threadId: string, messageId: string | null, refs: string[]) => {
+    if (messageId) put(byMessageId, messageId, threadId);
+    for (const ref of refs) put(byRef, ref, threadId);
+  };
+
+  if (threaded.length) {
+    await lockThreads(tx, accountId);
+    const own = threaded.flatMap((p) => (p.messageId ? [p.messageId] : []));
+    const ids = [...new Set([...own, ...threaded.flatMap((p) => p.refs)])];
+    const refKeys = [...new Set([...own, ...threaded.flatMap((p) => p.refs.filter(isSharedRef))])];
+    const known = await tx
+      .select({ threadId: messages.threadId, messageId: messages.messageId, references: messages.references })
+      .from(messages)
+      .where(
+        and(
+          eq(messages.accountId, accountId),
+          sql`${messages.threadId} NOT LIKE 'gm:%'`,
+          sql`(${messages.messageId} = ANY(${sql.param(ids)}::text[]) OR ${messages.references} && ${sql.param(refKeys)}::text[])`,
+        ),
+      );
+    for (const r of known) index(r.threadId, r.messageId, r.references);
+  }
+
+  const merges: Array<{ chosen: string; others: string[] }> = [];
+  const threadIds = batch.map(({ input, messageId, refs }) => {
+    if (input.gmThreadId) return `gm:${accountId}:${input.gmThreadId}`;
+    const matched = new Set<string>();
+    const take = (set: Set<string> | undefined) => {
+      for (const id of set ?? []) matched.add(find(id));
+    };
+    for (const ref of refs) {
+      take(byMessageId.get(ref));
+      if (isSharedRef(ref)) take(byRef.get(ref));
+    }
+    if (messageId) {
+      take(byRef.get(messageId));
+      take(byMessageId.get(messageId));
+    }
+    const [first, ...others] = [...matched].sort();
+    const chosen = first ?? newThreadId();
+    if (others.length) {
+      merges.push({ chosen, others });
+      for (const id of others) parent.set(id, chosen);
+    }
+    index(chosen, messageId, refs);
+    return chosen;
+  });
+  return { threadIds, merges, find };
+}
+
+/** 事务之外的准备工作：保存原始邮件、解析、拼出除会话 ID 外的整行数据 */
+async function prepare(input: IncomingMessage) {
   const flags = [...input.flags];
   const rawPath = await storeRaw(input.accountId, input.source);
 
@@ -229,48 +320,147 @@ export async function ingestMessage(input: IncomingMessage) {
     .join('\n')
     .slice(0, 30000);
 
-  return db.transaction(async (tx) => {
-    const threadId = await resolveThreadId(tx, input.accountId, messageId, refs, input.gmThreadId);
-    const values = stripNul({
-      accountId: input.accountId,
-      folderId: input.folderId,
-      uid: input.uid,
-      remoteId: input.remoteId ?? null,
-      messageId,
-      threadId,
-      inReplyTo,
-      references: refs,
-      subject,
-      fromName: from?.name ?? null,
-      fromAddress: from?.address?.toLowerCase() ?? null,
-      to,
-      cc,
-      replyTo,
-      date,
-      snippet,
-      textBody: text,
-      htmlBody: html,
-      attachments,
-      hasAttachments: attachments.some((a) => !a.inline),
-      flags,
-      seen: flags.includes('\\Seen'),
-      flagged: flags.includes('\\Flagged'),
-      answered: flags.includes('\\Answered'),
-      size: input.size ?? input.source.length,
-      truncated: input.truncated ?? false,
-      rawPath,
-      listInfo: withBodyUnsubscribe(parseListHeaders(input.source), { subject, inReplyTo, htmlBody: html, textBody: text }),
-      searchText,
-    });
-    const [row] = await tx
-      .insert(messages)
-      .values(values)
-      .onConflictDoUpdate({
-        target: [messages.folderId, messages.uid],
-        set: { flags: values.flags, seen: values.seen, flagged: values.flagged, answered: values.answered },
-      })
-      // xmax = 0 说明这一行是新插入的，而不是冲突后更新的
-      .returning({ id: messages.id, inserted: sql<boolean>`(xmax = 0)` });
-    return { ...row!, date, seen: values.seen, threadId, sender: values.fromName?.trim() || values.fromAddress || '', subject: values.subject };
+  const values = stripNul({
+    accountId: input.accountId,
+    folderId: input.folderId,
+    uid: input.uid,
+    remoteId: input.remoteId ?? null,
+    messageId,
+    inReplyTo,
+    references: refs,
+    subject,
+    fromName: from?.name ?? null,
+    fromAddress: from?.address?.toLowerCase() ?? null,
+    to,
+    cc,
+    replyTo,
+    date,
+    snippet,
+    textBody: text,
+    htmlBody: html,
+    attachments,
+    hasAttachments: attachments.some((a) => !a.inline),
+    flags,
+    seen: flags.includes('\\Seen'),
+    flagged: flags.includes('\\Flagged'),
+    answered: flags.includes('\\Answered'),
+    size: input.size ?? input.source.length,
+    truncated: input.truncated ?? false,
+    rawPath,
+    listInfo: withBodyUnsubscribe(parseListHeaders(input.source), { subject, inReplyTo, htmlBody: html, textBody: text }),
+    searchText,
   });
+  return { input, messageId, refs, date, values };
+}
+
+type Prepared = Awaited<ReturnType<typeof prepare>>;
+
+function ingested(p: Prepared, threadId: string, row: { id: number; inserted: boolean }) {
+  const { seen, fromName, fromAddress, subject } = p.values;
+  return { ...row, date: p.date, seen, threadId, sender: fromName?.trim() || fromAddress || '', subject };
+}
+
+async function insertOne(tx: Tx, p: Prepared, newThreadId: () => string) {
+  const threadId = await resolveThreadId(tx, p, newThreadId);
+  const { values } = p;
+  const [row] = await tx
+    .insert(messages)
+    .values({ ...values, threadId: stripNul(threadId) })
+    .onConflictDoUpdate({
+      target: [messages.folderId, messages.uid],
+      set: { flags: values.flags, seen: values.seen, flagged: values.flagged, answered: values.answered },
+    })
+    // xmax = 0 说明这一行是新插入的，而不是冲突后更新的
+    .returning({ id: messages.id, inserted: sql<boolean>`(xmax = 0)` });
+  return ingested(p, threadId, row!);
+}
+
+/** 返回本地邮件 ID；inserted 为 false 表示已存在（只更新了标记） */
+export async function ingestMessage(input: IncomingMessage, newThreadId: () => string = randomUUID) {
+  const p = await prepare(input);
+  return db.transaction((tx) => insertOne(tx, p, newThreadId));
+}
+
+export type Ingested = ReturnType<typeof ingested>;
+
+type BatchOptions = {
+  /** 返回 true 的新邮件在同一事务里排进 process_message 队列：邮件入了库就一定有任务 */
+  enqueueIf?: (date: Date) => boolean;
+  /** 邮件数据本身有问题、被跳过时调用 */
+  onSkip: (input: IncomingMessage, err: unknown) => void;
+  newThreadId?: () => string;
+};
+
+/** 整批写不了、需要逐封处理（批内重复，或库里已经有这个 UID） */
+class NeedsPerRow extends Error {}
+
+async function enqueueArrivals(tx: Tx, rows: Ingested[], { enqueueIf }: BatchOptions) {
+  const due = enqueueIf ? rows.filter((r) => r.inserted && enqueueIf(r.date)) : [];
+  await enqueueMany(tx, 'process_message', due.map((r) => ({ messageId: r.id })));
+}
+
+async function insertMany(tx: Tx, batch: Prepared[], opts: BatchOptions): Promise<Ingested[]> {
+  const key = (r: { folderId: number; uid: number }) => `${r.folderId}:${r.uid}`;
+  const keys = new Set(batch.map((p) => key(p.input)));
+  if (keys.size < batch.length || batch.some((p) => p.input.accountId !== batch[0]!.input.accountId)) throw new NeedsPerRow();
+
+  // 已经存在的邮件只更新标记，归并会话的依据是它库里的内容而不是这次下载的：有这种邮件就整批逐封处理
+  const pairs = sql`SELECT * FROM unnest(${sql.param(batch.map((p) => p.input.folderId))}::int[], ${sql.param(batch.map((p) => p.input.uid))}::bigint[])`;
+  const [existing] = await tx.select({ id: messages.id }).from(messages).where(sql`(${messages.folderId}, ${messages.uid}) IN (${pairs})`).limit(1);
+  if (existing) throw new NeedsPerRow();
+
+  const { threadIds, merges, find } = await resolveThreadIds(tx, batch, opts.newThreadId ?? randomUUID);
+  for (const m of merges) await mergeThreads(tx, batch[0]!.input.accountId, m.chosen, m.others);
+  const inserted = await tx
+    .insert(messages)
+    .values(batch.map((p, i) => ({ ...p.values, threadId: stripNul(find(threadIds[i]!)) })))
+    .onConflictDoNothing({ target: [messages.folderId, messages.uid] })
+    .returning({ id: messages.id, folderId: messages.folderId, uid: messages.uid });
+  // 查重之后又有别处写入了同一个 UID
+  if (inserted.length < batch.length) throw new NeedsPerRow();
+  const ids = new Map(inserted.map((r) => [key(r), r.id]));
+  const rows = batch.map((p, i) => ingested(p, threadIds[i]!, { id: ids.get(key(p.input))!, inserted: true }));
+  await enqueueArrivals(tx, rows, opts);
+  return rows;
+}
+
+async function writeBatch(batch: Prepared[], opts: BatchOptions): Promise<Array<Ingested | null>> {
+  if (!batch.length) return [];
+  try {
+    return await db.transaction((tx) => insertMany(tx, batch, opts));
+  } catch (err) {
+    if (!(err instanceof NeedsPerRow) && !isMessageDataError(err)) throw err;
+  }
+  const out: Array<Ingested | null> = [];
+  for (const p of batch) {
+    try {
+      out.push(
+        await db.transaction(async (tx) => {
+          const row = await insertOne(tx, p, opts.newThreadId ?? randomUUID);
+          await enqueueArrivals(tx, [row], opts);
+          return row;
+        }),
+      );
+    } catch (err) {
+      if (!isMessageDataError(err)) throw err;
+      opts.onSkip(p.input, err);
+      out.push(null);
+    }
+  }
+  return out;
+}
+
+/**
+ * 按顺序入库一批同一邮箱的邮件，结果和输入一一对应，被跳过的是 null。
+ * 正常情况一个事务写完；其中有邮件数据问题时退回逐封入库，只跳过出问题的那封
+ */
+export async function ingestBatch(inputs: IncomingMessage[], opts: BatchOptions): Promise<Array<Ingested | null>> {
+  const settled = await Promise.allSettled(inputs.map(prepare));
+  const failedAt = settled.findIndex((r) => r.status === 'rejected');
+  const ready = settled.slice(0, failedAt < 0 ? settled.length : failedAt).map((r) => (r as PromiseFulfilledResult<Prepared>).value);
+  const rows = await writeBatch(ready, opts);
+  if (opts.enqueueIf) wakeJobs();
+  // 保存文件失败等错误：排在它前面的照常入库，再抛出中断本次同步
+  if (failedAt >= 0) throw (settled[failedAt] as PromiseRejectedResult).reason;
+  return rows;
 }

@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNull, notInArray, or } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull, notInArray, or } from 'drizzle-orm';
 import { config, pollIntervalMsOf } from '../config.js';
 import { db } from '../db/index.js';
 import { accounts, folders, messages, type Account, type Folder } from '../db/schema.js';
@@ -6,6 +6,7 @@ import { bus, newMessagesEvent } from '../lib/events.js';
 import { readCapped } from '../lib/read-capped.js';
 import { ingestMessage } from '../services/ingest.js';
 import { isReauthRequired } from '../services/oauth.js';
+import { proxyUrlById } from '../services/proxy.js';
 import { isRecentMessage, onNewMessage } from '../services/pipeline.js';
 import { movedSince, moveMark } from '../lib/moving.js';
 import { describeGraphError, graphBatch, graphFetch, graphJson, GraphError } from './graph.js';
@@ -17,6 +18,8 @@ const TRUNCATED_BYTES = 2 * 1024 * 1024;
 const INBOX_POLL_MS = 60_000;
 // 和收件箱一起高频同步、新邮件进自动化流程的文件夹
 const HOT_FOLDERS = ['\\Inbox', '\\Junk'];
+// 同时下载的邮件原文数；Graph 对单个邮箱的并发请求上限是 4
+const DOWNLOADS = 4;
 
 const WELL_KNOWN: Record<string, string> = {
   inbox: '\\Inbox',
@@ -35,6 +38,37 @@ type Page<T> = { value: T[]; '@odata.nextLink'?: string; '@odata.deltaLink'?: st
 type DeltaItem = { id: string; '@removed'?: { reason: string }; isRead?: boolean; flag?: { flagStatus?: string }; receivedDateTime?: string };
 
 const FOLDER_FIELDS = '$select=id,displayName,childFolderCount,totalItemCount&$top=100';
+
+/** 一页里同一封邮件可能出现多次：合并成一条，排在最后一次出现的位置；删除会清掉之前的字段 */
+function dedupe(items: DeltaItem[]) {
+  const byId = new Map<string, DeltaItem>();
+  for (const item of items) {
+    const prev = byId.get(item.id);
+    byId.delete(item.id);
+    byId.set(item.id, prev && !prev['@removed'] && !item['@removed'] ? { ...prev, ...item } : item);
+  }
+  return [...byId.values()];
+}
+
+/** 按顺序取结果，同时最多有 width 个在加载或等待取走 */
+function readAhead<T, R>(items: T[], width: number, load: (item: T) => Promise<R>) {
+  const started: Array<Promise<R> | null> = [];
+  let taken = 0;
+  return {
+    next(): Promise<R> {
+      while (started.length < Math.min(items.length, taken + width)) {
+        const p = load(items[started.length]!);
+        p.catch(() => {});
+        started.push(p);
+      }
+      const p = started[taken]!;
+      started[taken++] = null;
+      return p;
+    },
+    /** 中途退出时等在途的请求结束 */
+    settle: () => Promise.allSettled(started.slice(taken)),
+  };
+}
 
 /** Graph 的已读、旗标对应到 IMAP 标记，本地数据结构和 IMAP 账户一致 */
 function graphFlags(item: DeltaItem, answered = false) {
@@ -220,11 +254,13 @@ export class GraphWorker {
     let changed = 0;
     const started = Date.now();
 
+    const via = { proxy: await proxyUrlById(account.proxyId) };
+
     while (url) {
       if (this.abort.signal.aborted) return;
       let page: Page<DeltaItem>;
       try {
-        page = await graphJson<Page<DeltaItem>>(account, url, { prefer: ['odata.maxpagesize=50'] });
+        page = await graphJson<Page<DeltaItem>>(account, url, { prefer: ['odata.maxpagesize=50'], via });
       } catch (err) {
         // 增量游标过期：从头同步（已入库的邮件只会更新标记）
         if (err instanceof GraphError && (err.status === 410 || err.code === 'SyncStateNotFound' || err.code === 'SyncStateInvalid')) {
@@ -240,59 +276,78 @@ export class GraphWorker {
       const { notify, automate } = arrivalPolicy('graph', folder, phase);
       let newInPage = 0;
       const incoming = [];
-      for (const item of page.value) {
-        if (this.abort.signal.aborted) return;
-        if (item['@removed']) {
-          const res = await db
-            .delete(messages)
-            .where(and(eq(messages.accountId, this.accountId), eq(messages.folderId, folder.id), eq(messages.remoteId, item.id), notInArray(messages.id, movedSince(moveMark()))));
-          changed += res.rowCount ?? 0;
-          continue;
-        }
-        const existing = await db.query.messages.findFirst({
-          where: and(eq(messages.accountId, this.accountId), eq(messages.remoteId, item.id)),
-          columns: { id: true, folderId: true, answered: true, seen: true, flagged: true },
-        });
-        if (existing) {
-          const flags = graphFlags(item, existing.answered);
-          const seen = flags.includes('\\Seen');
-          const flagged = flags.includes('\\Flagged');
-          const moved = existing.folderId !== folder.id;
-          if (!moved && existing.seen === seen && existing.flagged === flagged) continue;
-          // 在别处被移到这个文件夹（ImmutableId 不变），原地改写
-          await db
-            .update(messages)
-            .set({ flags, seen, flagged, ...(moved ? { folderId: folder.id, uid: await nextUid(folder.id) } : {}) })
-            .where(eq(messages.id, existing.id));
-          changed++;
-          continue;
-        }
+      const items = dedupe(page.value);
+      const present = items.filter((i) => !i['@removed']).map((i) => i.id);
+      const local = present.length
+        ? await db
+            .select({ id: messages.id, remoteId: messages.remoteId, folderId: messages.folderId, answered: messages.answered, seen: messages.seen, flagged: messages.flagged })
+            .from(messages)
+            .where(and(eq(messages.accountId, this.accountId), inArray(messages.remoteId, present)))
+            .orderBy(desc(messages.id))
+        : [];
+      // 同一个 remoteId 有多行时取 ID 最小的（倒序排，后写的覆盖先写的）
+      const byRemoteId = new Map(local.map((r) => [r.remoteId!, r]));
+      const downloads = readAhead(
+        items.filter((i) => !i['@removed'] && !byRemoteId.has(i.id)),
+        DOWNLOADS,
+        async (item) => {
+          const res = await graphFetch(account, `/me/messages/${item.id}/$value`, { timeoutMs: 300_000, via });
+          // 边下载边计数，超过上限立即中断：不能先把整封读进内存再判断大小
+          return readCapped(res, config.maxMessageBytes);
+        },
+      );
+      try {
+        for (const item of items) {
+          if (this.abort.signal.aborted) return;
+          if (item['@removed']) {
+            const res = await db
+              .delete(messages)
+              .where(and(eq(messages.accountId, this.accountId), eq(messages.folderId, folder.id), eq(messages.remoteId, item.id), notInArray(messages.id, movedSince(moveMark()))));
+            changed += res.rowCount ?? 0;
+            continue;
+          }
+          const existing = byRemoteId.get(item.id);
+          if (existing) {
+            const flags = graphFlags(item, existing.answered);
+            const seen = flags.includes('\\Seen');
+            const flagged = flags.includes('\\Flagged');
+            const moved = existing.folderId !== folder.id;
+            if (!moved && existing.seen === seen && existing.flagged === flagged) continue;
+            // 在别处被移到这个文件夹（ImmutableId 不变），原地改写
+            await db
+              .update(messages)
+              .set({ flags, seen, flagged, ...(moved ? { folderId: folder.id, uid: await nextUid(folder.id) } : {}) })
+              .where(eq(messages.id, existing.id));
+            changed++;
+            continue;
+          }
 
-        const res = await graphFetch(account, `/me/messages/${item.id}/$value`, { timeoutMs: 300_000 });
-        // 边下载边计数，超过上限立即中断：不能先把整封读进内存再判断大小
-        const { data, overflow: truncated, total } = await readCapped(res, config.maxMessageBytes);
-        // 邮件数据本身有问题时只跳过这一封；其他错误照常抛出，不推进同步进度，下次重试
-        let row: Awaited<ReturnType<typeof ingestMessage>>;
-        try {
-          row = await ingestMessage({
-            accountId: this.accountId,
-            folderId: folder.id,
-            uid: await nextUid(folder.id),
-            remoteId: item.id,
-            source: truncated ? data.subarray(0, TRUNCATED_BYTES) : data,
-            flags: graphFlags(item),
-            internalDate: item.receivedDateTime,
-            size: total,
-            truncated,
-          });
-        } catch (err) {
-          if (!isMessageDataError(err)) throw err;
-          console.warn(`[graph:${this.accountId}] ${folder.path} ${item.id} 邮件数据无法入库，已跳过：`, errorMessage(err));
-          continue;
+          const { data, overflow: truncated, total } = await downloads.next();
+          // 邮件数据本身有问题时只跳过这一封；其他错误照常抛出，不推进同步进度，下次重试
+          let row: Awaited<ReturnType<typeof ingestMessage>>;
+          try {
+            row = await ingestMessage({
+              accountId: this.accountId,
+              folderId: folder.id,
+              uid: await nextUid(folder.id),
+              remoteId: item.id,
+              source: truncated ? data.subarray(0, TRUNCATED_BYTES) : data,
+              flags: graphFlags(item),
+              internalDate: item.receivedDateTime,
+              size: total,
+              truncated,
+            });
+          } catch (err) {
+            if (!isMessageDataError(err)) throw err;
+            console.warn(`[graph:${this.accountId}] ${folder.path} ${item.id} 邮件数据无法入库，已跳过：`, errorMessage(err));
+            continue;
+          }
+          newInPage++;
+          if (notify && row.inserted && !row.seen && isRecentMessage(row.date)) incoming.push(row);
+          if (automate && row.inserted) await onNewMessage(row.id, row.date);
         }
-        newInPage++;
-        if (notify && row.inserted && !row.seen && isRecentMessage(row.date)) incoming.push(row);
-        if (automate && row.inserted) await onNewMessage(row.id, row.date);
+      } finally {
+        await downloads.settle();
       }
       if (newInPage) {
         added += newInPage;
