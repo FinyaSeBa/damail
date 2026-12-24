@@ -5,7 +5,7 @@ description: 搭建开发环境、项目结构和测试
 
 ## 环境
 
-需要 Node 22+、pnpm 和 Docker。
+需要 Node 22+、pnpm 和 Docker。pnpm 请使用 `package.json` 里 `packageManager` 写的版本，运行 `corepack enable` 后会自动选择。
 
 ```bash
 git clone https://github.com/gopkg-dev/damail.git && cd damail

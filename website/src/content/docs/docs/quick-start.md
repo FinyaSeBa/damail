@@ -8,6 +8,8 @@ description: Deploy DaMail with Docker Compose
 - A server that stays on, with Docker and Docker Compose
 - A domain and an HTTPS reverse proxy (Caddy, Nginx, …) — you can skip this to try it locally
 
+If you can't use Docker on your server, see [Install without Docker](/docs/manual-install/).
+
 :::tip[Where to host it]
 Pick a region that can reach all your providers. Servers in mainland China cannot reach Gmail, while overseas servers may trigger login risk checks at QQ and 163. Hong Kong, Singapore or Japan work well for a mix of both.
 :::

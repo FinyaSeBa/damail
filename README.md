@@ -59,7 +59,7 @@ curl -fsSL https://damail.app/install.sh | DAMAIL_PUBLIC_URL=https://mail.exampl
 
 **Back up `damail/.env`.** Its `MASTER_KEY` encrypts your mailbox credentials. To upgrade, run the install command again; your `.env` is left as is, and database migrations run on startup.
 
-The [quick start guide](https://damail.app/docs/quick-start/) covers installer options, manual setup with Docker Compose, HTTPS and reverse proxies.
+The [quick start guide](https://damail.app/docs/quick-start/) covers installer options, manual setup with Docker Compose, HTTPS and reverse proxies. No Docker on your server? See [Install without Docker](https://damail.app/docs/manual-install/).
 
 ## Connect an AI agent
 
@@ -122,7 +122,7 @@ The full documentation, in English and Chinese, is at **[damail.app](https://dam
 
 | Topic | Pages |
 |---|---|
-| Getting started | [Introduction](https://damail.app/docs/) · [Quick start](https://damail.app/docs/quick-start/) · [Configuration](https://damail.app/docs/configuration/) · [Proxies](https://damail.app/docs/proxies/) · [Upgrading](https://damail.app/docs/upgrade/) |
+| Getting started | [Introduction](https://damail.app/docs/) · [Quick start](https://damail.app/docs/quick-start/) · [Install without Docker](https://damail.app/docs/manual-install/) · [Configuration](https://damail.app/docs/configuration/) · [Proxies](https://damail.app/docs/proxies/) · [Upgrading](https://damail.app/docs/upgrade/) |
 | Using DaMail | [Mailboxes](https://damail.app/docs/mailboxes/) · [Reading & sending](https://damail.app/docs/mail/) · [Phishing detection](https://damail.app/docs/phishing/) · [Subscriptions](https://damail.app/docs/subscriptions/) · [Search syntax](https://damail.app/docs/search/) |
 | AI features | [Models](https://damail.app/docs/ai/models/) · [Mail analysis](https://damail.app/docs/ai/analysis/) · [Labels](https://damail.app/docs/ai/labels/) · [AI search](https://damail.app/docs/ai/search/) · [Assistant](https://damail.app/docs/ai/assistant/) · [Translation](https://damail.app/docs/ai/translate/) · [Usage & cost](https://damail.app/docs/ai/usage/) |
 | Automation | [Inbox rules](https://damail.app/docs/automation/rules/) · [Notifications](https://damail.app/docs/automation/notifications/) · [Reports & stats](https://damail.app/docs/automation/reports/) · [Follow-ups](https://damail.app/docs/automation/follow-ups/) |
@@ -193,7 +193,7 @@ Issues and pull requests are welcome.
 
 ## Security
 
-Please **do not** report security issues in public issues. Use [GitHub private vulnerability reporting](https://github.com/gopkg-dev/damail/security/advisories/new) instead, and we will reply as soon as we can.
+Please **do not** report security issues in public issues. Use [GitHub private vulnerability reporting](https://github.com/gopkg-dev/damail/security/advisories/new) instead, and we will reply as soon as we can. See the [security policy](SECURITY.md) for supported versions and what to expect.
 
 ## Community
 
