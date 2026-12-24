@@ -14,6 +14,7 @@ import { RetryableError } from './jobs.js';
 import { parseRetryAfter, RateLimitError } from './ai-limit.js';
 import { getSystemLocale, L, t } from '../i18n/index.js';
 import { CATEGORIES, categoryLines, categoryName, prompt } from './catalog.js';
+import { TZ } from './reports.js';
 
 export { CATEGORIES } from './catalog.js';
 
@@ -439,12 +440,37 @@ const classifySystem = () => prompt('classify', { categories: categoryLines() })
 
 const MAX_BODY_CHARS = 20_000;
 
-/** 中和邮件内容里伪造的分界标签，防止正文或主题闭合 </email_body> 或冒充 <security_facts> */
+/** 中和邮件内容里伪造的分界标签，防止正文或主题闭合 </email_body> 或冒充 <security_facts>、<analysis_time> */
 export function neutralizePromptTags(text: string): string {
-  return text.replace(/<(?=\/?(?:security_facts|email_body))/gi, '‹');
+  return text.replace(/<(?=\/?(?:security_facts|email_body|analysis_time))/gi, '‹');
 }
 
-export function describeEmail(m: Message, accountEmail: string, securityFacts?: string | null) {
+/** 服务器时区的时间，带 UTC 偏移（如 2026-01-02 09:30 GMT+08:00），模型不用自己换算 */
+function promptTime(d: Date) {
+  return new Intl.DateTimeFormat('sv-SE', {
+    timeZone: TZ,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    timeZoneName: 'longOffset',
+  }).format(d);
+}
+
+/** 邮件发出多久了。直接算好给模型：小模型自己算时间差容易出错，会把刚到的验证邮件当成过期 */
+function elapsed(from: Date, to: Date) {
+  const minutes = Math.max(0, Math.floor((to.getTime() - from.getTime()) / 60_000));
+  if (minutes < 60) return `${minutes} 分钟`;
+  if (minutes < 48 * 60) return `${Math.floor(minutes / 60)} 小时 ${minutes % 60} 分钟`;
+  return `${Math.floor(minutes / 1440)} 天`;
+}
+
+/**
+ * 发给模型的邮件内容。analyzedAt：分析邮件时传入当前时间，用来判断事项是否已经过期；
+ * 放在这里而不是系统提示里，系统提示保持不变才能命中提示缓存
+ */
+export function describeEmail(m: Message, accountEmail: string, securityFacts?: string | null, analyzedAt?: Date) {
   const fmt = (a: { name?: string; address?: string }) => (a.name ? `${a.name} <${a.address}>` : (a.address ?? ''));
   const rawBody = m.textBody ?? '';
   const body = neutralizePromptTags(
@@ -452,13 +478,14 @@ export function describeEmail(m: Message, accountEmail: string, securityFacts?: 
   );
   const files = m.attachments.filter((a) => !a.inline).map((a) => neutralizePromptTags(a.filename ?? '未命名'));
   return [
-    // 可信的系统安全事实放在攻击者可控的邮件头和正文之前
+    // 系统提供的可信内容放在攻击者可控的邮件头和正文之前
+    ...(analyzedAt ? ['<analysis_time>', `当前时间：${promptTime(analyzedAt)}`, `时区：${TZ}`, `距邮件发送：${elapsed(m.date, analyzedAt)}`, '</analysis_time>', ''] : []),
     ...(securityFacts ? ['<security_facts>', neutralizePromptTags(securityFacts), '</security_facts>', ''] : []),
     `收件邮箱：${accountEmail}`,
     `发件人：${neutralizePromptTags(fmt({ name: m.fromName ?? undefined, address: m.fromAddress ?? undefined }))}`,
     `收件人：${neutralizePromptTags(m.to.map(fmt).join(', '))}`,
     ...(m.cc.length ? [`抄送：${neutralizePromptTags(m.cc.map(fmt).join(', '))}`] : []),
-    `日期：${m.date.toISOString()}`,
+    `日期：${promptTime(m.date)}`,
     `主题：${neutralizePromptTags(m.subject)}`,
     ...(files.length ? [`附件：${files.join('、')}`] : []),
     '',
@@ -738,7 +765,7 @@ export async function classifyMessage(
   const c = config ?? (await getAiConfig());
   const account = await db.query.accounts.findFirst({ where: eq(accounts.id, m.accountId) });
   const facts = opts.securityFacts ?? null;
-  const content = describeEmail(m, account?.email ?? '', facts);
+  const content = describeEmail(m, account?.email ?? '', facts, new Date());
   const out =
     c.provider === 'anthropic'
       ? await classifyWithAnthropic(c, content, 'classify', labels, !!facts)
@@ -790,6 +817,8 @@ export async function draftReplyBody(m: Message, instruction: string): Promise<s
 
 /** 用一封虚构邮件测试配置是否可用 */
 export async function testAiConfig(c: AiConfig) {
+  const now = new Date();
+  const due = new Intl.DateTimeFormat('sv-SE', { timeZone: TZ }).format(new Date(now.getTime() + 10 * 86400_000));
   const sample = {
     accountId: 0,
     fromName: '招商银行',
@@ -797,12 +826,12 @@ export async function testAiConfig(c: AiConfig) {
     to: [{ address: 'me@example.com' }],
     cc: [],
     subject: '您的信用卡账单已出',
-    date: new Date(),
+    date: now,
     attachments: [],
-    textBody: '尊敬的客户：您本期信用卡账单金额为 ¥3,280.50，最后还款日为 2026-11-25，请按时还款。如需验证请输入动态码 482913。',
+    textBody: `尊敬的客户：您本期信用卡账单金额为 ¥3,280.50，最后还款日为 ${due}，请按时还款。如需验证请输入动态码 482913。`,
   } as unknown as Message;
   const started = Date.now();
-  const content = describeEmail(sample, 'me@example.com');
+  const content = describeEmail(sample, 'me@example.com', null, now);
   const out = c.provider === 'anthropic' ? await classifyWithAnthropic(c, content, 'test', [], false) : await classifyWithOpenAI(c, content, 'test', [], false);
   return { ms: Date.now() - started, insight: toInsight(out, c.model) };
 }
