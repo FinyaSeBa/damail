@@ -7,7 +7,7 @@ import { convert as htmlToText } from 'html-to-text';
 import { simpleParser, type AddressObject, type ParsedMail } from 'mailparser';
 import { config } from '../config.js';
 import { db } from '../db/index.js';
-import { messages, threadAliases, type Address, type AttachmentMeta, type Message } from '../db/schema.js';
+import { messages, threadAliases, type Address, type AttachmentMeta, type Message, type RemovedMessage } from '../db/schema.js';
 import { sha256 } from '../lib/crypto.js';
 import { isMessageDataError } from '../lib/db-errors.js';
 import { withBodyUnsubscribe } from '../lib/body-unsubscribe.js';
@@ -16,6 +16,7 @@ import { stripNul } from '../lib/strip-nul.js';
 import { ActionError } from './actions.js';
 import { enqueueMany, wakeJobs } from './jobs.js';
 import { markRawInUse } from './raw-gc.js';
+import { restoreRemoved } from './removed-messages.js';
 import { L } from '../i18n/index.js';
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -32,6 +33,8 @@ export type IncomingMessage = {
   size?: number;
   truncated?: boolean;
   gmThreadId?: string;
+  /** 服务器曾经漏报、现在重新出现的邮件：沿用原来的 ID 和会话，恢复标签和分析结果 */
+  removed?: RemovedMessage;
 };
 
 const parseOptions = { skipTextToHtml: true, skipImageLinks: true, keepCidLinks: true } as const;
@@ -178,12 +181,28 @@ async function mergeThreads(tx: Tx, accountId: number, chosen: string, others: s
 }
 
 /**
+ * 重新出现的邮件原来的会话现在是哪个：不在的这段时间里，那个会话可能已经并入别的会话。
+ * 不能直接用旧 ID：旧链接会指到别处，之后再归并时 thread_aliases 也会主键冲突
+ */
+async function previousThreads(tx: Tx, accountId: number, batch: Prepared[]) {
+  const ids = batch.flatMap((p) => (p.removed ? [p.removed.threadId] : []));
+  const rows = ids.length
+    ? await tx
+        .select({ oldId: threadAliases.oldId, threadId: threadAliases.threadId })
+        .from(threadAliases)
+        .where(and(eq(threadAliases.accountId, accountId), inArray(threadAliases.oldId, ids)))
+    : [];
+  const current = new Map(rows.map((r) => [r.oldId, r.threadId]));
+  return (id: string) => current.get(id) ?? id;
+}
+
+/**
  * 归并会话：Gmail 直接用服务器给的 X-GM-THRID；
  * 其他服务商按 Message-ID / In-Reply-To / References 关联，必要时合并已有会话。
  */
 async function resolveThreadId(tx: Tx, p: Prepared, newThreadId: () => string): Promise<string> {
   const { accountId, gmThreadId } = p.input;
-  const { messageId, refs } = p;
+  const { messageId, refs, removed } = p;
   if (gmThreadId) return `gm:${accountId}:${gmThreadId}`;
   const conds = [];
   if (refs.length) {
@@ -196,14 +215,17 @@ async function resolveThreadId(tx: Tx, p: Prepared, newThreadId: () => string): 
     conds.push(sql`${messages.references} @> ARRAY[${messageId}]::text[]`);
     conds.push(sql`${messages.messageId} = ${messageId}`);
   }
-  if (!conds.length) return newThreadId();
+  if (!conds.length && !removed) return newThreadId();
 
   await lockThreads(tx, accountId);
-  const rows = await tx
-    .selectDistinct({ threadId: messages.threadId })
-    .from(messages)
-    .where(and(eq(messages.accountId, accountId), sql`${messages.threadId} NOT LIKE 'gm:%'`, sql`(${sql.join(conds, sql` OR `)})`));
-  if (!rows.length) return newThreadId();
+  const rows = conds.length
+    ? await tx
+        .selectDistinct({ threadId: messages.threadId })
+        .from(messages)
+        .where(and(eq(messages.accountId, accountId), sql`${messages.threadId} NOT LIKE 'gm:%'`, sql`(${sql.join(conds, sql` OR `)})`))
+    : [];
+  // 没有关联邮件时，重新出现的邮件沿用原来的会话，旧链接仍然有效
+  if (!rows.length) return removed ? (await previousThreads(tx, accountId, [p]))(removed.threadId) : newThreadId();
 
   const [chosen, ...others] = rows.map((r) => r.threadId).sort();
   if (others.length) await mergeThreads(tx, accountId, chosen!, others);
@@ -216,7 +238,7 @@ async function resolveThreadId(tx: Tx, p: Prepared, newThreadId: () => string): 
  */
 async function resolveThreadIds(tx: Tx, batch: Prepared[], newThreadId: () => string) {
   const { accountId } = batch[0]!.input;
-  const threaded = batch.filter((p) => !p.input.gmThreadId && (p.refs.length || p.messageId));
+  const threaded = batch.filter((p) => !p.input.gmThreadId && (p.refs.length || p.messageId || p.removed));
   /** 被并掉的会话 → 并入的会话 */
   const parent = new Map<string, string>();
   const find = (id: string) => {
@@ -236,8 +258,10 @@ async function resolveThreadIds(tx: Tx, batch: Prepared[], newThreadId: () => st
     for (const ref of refs) put(byRef, ref, threadId);
   };
 
+  let previous = (id: string) => id;
   if (threaded.length) {
     await lockThreads(tx, accountId);
+    previous = await previousThreads(tx, accountId, threaded);
     const own = threaded.flatMap((p) => (p.messageId ? [p.messageId] : []));
     const ids = [...new Set([...own, ...threaded.flatMap((p) => p.refs)])];
     const refKeys = [...new Set([...own, ...threaded.flatMap((p) => p.refs.filter(isSharedRef))])];
@@ -255,7 +279,7 @@ async function resolveThreadIds(tx: Tx, batch: Prepared[], newThreadId: () => st
   }
 
   const merges: Array<{ chosen: string; others: string[] }> = [];
-  const threadIds = batch.map(({ input, messageId, refs }) => {
+  const threadIds = batch.map(({ input, messageId, refs, removed }) => {
     if (input.gmThreadId) return `gm:${accountId}:${input.gmThreadId}`;
     const matched = new Set<string>();
     const take = (set: Set<string> | undefined) => {
@@ -270,7 +294,7 @@ async function resolveThreadIds(tx: Tx, batch: Prepared[], newThreadId: () => st
       take(byMessageId.get(messageId));
     }
     const [first, ...others] = [...matched].sort();
-    const chosen = first ?? newThreadId();
+    const chosen = first ?? (removed ? find(previous(removed.threadId)) : newThreadId());
     if (others.length) {
       merges.push({ chosen, others });
       for (const id of others) parent.set(id, chosen);
@@ -350,28 +374,44 @@ async function prepare(input: IncomingMessage) {
     listInfo: withBodyUnsubscribe(parseListHeaders(input.source), { subject, inReplyTo, htmlBody: html, textBody: text }),
     searchText,
   });
-  return { input, messageId, refs, date, values };
+  // Message-ID 对不上就不是同一封，按普通邮件入库
+  const removed = input.removed?.messageId === messageId ? input.removed : undefined;
+  return { input, messageId, refs, date, values, removed };
 }
 
 type Prepared = Awaited<ReturnType<typeof prepare>>;
 
 function ingested(p: Prepared, threadId: string, row: { id: number; inserted: boolean }) {
   const { seen, fromName, fromAddress, subject } = p.values;
-  return { ...row, date: p.date, seen, threadId, sender: fromName?.trim() || fromAddress || '', subject };
+  return {
+    ...row,
+    date: p.date,
+    seen,
+    threadId,
+    sender: fromName?.trim() || fromAddress || '',
+    subject,
+    /** 之前移除过、现在重新出现的：早就处理过，不再提醒和执行规则 */
+    reappeared: Boolean(p.input.removed),
+  };
 }
+
+/** 入库用的整行。重新出现的邮件沿用原来的 ID，其余由数据库生成 */
+const rowOf = (p: Prepared, threadId: string) => ({ ...p.values, threadId: stripNul(threadId), ...(p.removed ? { id: p.removed.localId } : {}) });
 
 async function insertOne(tx: Tx, p: Prepared, newThreadId: () => string) {
   const threadId = await resolveThreadId(tx, p, newThreadId);
   const { values } = p;
   const [row] = await tx
     .insert(messages)
-    .values({ ...values, threadId: stripNul(threadId) })
+    .overridingSystemValue()
+    .values(rowOf(p, threadId))
     .onConflictDoUpdate({
       target: [messages.folderId, messages.uid],
       set: { flags: values.flags, seen: values.seen, flagged: values.flagged, answered: values.answered },
     })
     // xmax = 0 说明这一行是新插入的，而不是冲突后更新的
     .returning({ id: messages.id, inserted: sql<boolean>`(xmax = 0)` });
+  if (p.removed && row!.inserted) await restoreRemoved(tx, p.removed);
   return ingested(p, threadId, row!);
 }
 
@@ -384,7 +424,7 @@ export async function ingestMessage(input: IncomingMessage, newThreadId: () => s
 export type Ingested = ReturnType<typeof ingested>;
 
 type BatchOptions = {
-  /** 返回 true 的新邮件在同一事务里排进 process_message 队列：邮件入了库就一定有任务 */
+  /** 返回 true 的新邮件在同一事务里排进 process_message 队列：邮件入了库就一定有任务。重新出现的不排 */
   enqueueIf?: (date: Date) => boolean;
   /** 邮件数据本身有问题、被跳过时调用 */
   onSkip: (input: IncomingMessage, err: unknown) => void;
@@ -395,7 +435,7 @@ type BatchOptions = {
 class NeedsPerRow extends Error {}
 
 async function enqueueArrivals(tx: Tx, rows: Ingested[], { enqueueIf }: BatchOptions) {
-  const due = enqueueIf ? rows.filter((r) => r.inserted && enqueueIf(r.date)) : [];
+  const due = enqueueIf ? rows.filter((r) => r.inserted && !r.reappeared && enqueueIf(r.date)) : [];
   await enqueueMany(tx, 'process_message', due.map((r) => ({ messageId: r.id })));
 }
 
@@ -413,11 +453,13 @@ async function insertMany(tx: Tx, batch: Prepared[], opts: BatchOptions): Promis
   for (const m of merges) await mergeThreads(tx, batch[0]!.input.accountId, m.chosen, m.others);
   const inserted = await tx
     .insert(messages)
-    .values(batch.map((p, i) => ({ ...p.values, threadId: stripNul(find(threadIds[i]!)) })))
+    .overridingSystemValue()
+    .values(batch.map((p, i) => rowOf(p, find(threadIds[i]!))))
     .onConflictDoNothing({ target: [messages.folderId, messages.uid] })
     .returning({ id: messages.id, folderId: messages.folderId, uid: messages.uid });
   // 查重之后又有别处写入了同一个 UID
   if (inserted.length < batch.length) throw new NeedsPerRow();
+  for (const p of batch) if (p.removed) await restoreRemoved(tx, p.removed);
   const ids = new Map(inserted.map((r) => [key(r), r.id]));
   const rows = batch.map((p, i) => ingested(p, threadIds[i]!, { id: ids.get(key(p.input))!, inserted: true }));
   await enqueueArrivals(tx, rows, opts);

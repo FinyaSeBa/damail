@@ -37,6 +37,7 @@ function server(uids: Record<string, number[]>, sizeOf = (_uid: number) => 1000)
     held: null as string | null,
     busy: 0,
     modseq: 10n,
+    uidValidity: 1n,
     onFetch: async (_path: string, _uids: number[]) => {},
     onFlagFetch: () => {},
     flags: new Map<number, string[]>(),
@@ -48,7 +49,7 @@ function server(uids: Record<string, number[]>, sizeOf = (_uid: number) => 1000)
     getMailboxLock: async (path: string) => {
       assert.equal(state.held, null, '同时持有两个文件夹锁');
       state.held = path;
-      client.mailbox = { path, uidValidity: 1n, uidNext: uidNext(path), get exists() { return state.uids[path]!.length; }, get highestModseq() { return state.modseq; } };
+      client.mailbox = { path, uidValidity: state.uidValidity, uidNext: uidNext(path), get exists() { return state.uids[path]!.length; }, get highestModseq() { return state.modseq; } };
       return { release: () => { assert.equal(state.busy, 0, '放锁时还有命令在进行'); state.held = null; } };
     },
     status: async (path: string) => ({ uidNext: uidNext(path) }),
@@ -157,6 +158,36 @@ test('回溯其他文件夹期间收件箱有新邮件时先同步收件箱，�
   assert.deepEqual(await stored(inbox), [1, 2]);
   assert.deepEqual(await stored(sent), range(80));
   assert.equal((await folder(sent)).lastUid, 80);
+  assert.equal(state.held, null);
+});
+
+test('补下载漏报的邮件期间，收件箱有新邮件也先同步收件箱；文件夹这时被重建则不写回旧进度', async () => {
+  const { state, client } = server({ INBOX: [1], Sent: range(80) });
+  const w = await worker();
+  await w['syncFolder'](client, await folder(inbox), true);
+  await w['syncFolder'](client, await folder(sent), true);
+  const ids = async () => (await env.db.select({ id: env.schema.messages.id }).from(env.schema.messages).where(eq(env.schema.messages.folderId, sent)).orderBy(asc(env.schema.messages.uid))).map((r) => r.id);
+  const before = await ids();
+  // 漏报 60 封，下一轮恢复，分批补下载
+  const miss = async (then: () => void) => {
+    state.uids.Sent = range(20);
+    await w['syncFolder'](client, await folder(sent), true);
+    assert.deepEqual(await stored(sent), range(20));
+    state.uids.Sent = range(80);
+    state.log.length = 0;
+    w['inboxProbeMs'] = 0;
+    state.onFetch = async (path) => { if (path === 'Sent' && state.log.length === 1) then(); };
+    await w['syncFolder'](client, await folder(sent), true);
+  };
+  await miss(() => state.uids.INBOX!.push(2));
+  const order = state.log.map((l) => l.split(':')[0]);
+  assert.ok(order.indexOf('INBOX') > 0 && order.indexOf('INBOX') < order.length - 1, order.join());
+  assert.deepEqual([await stored(inbox), await stored(sent)], [[1, 2], range(80)]);
+  assert.deepEqual(await ids(), before, '沿用原来的 ID');
+
+  await miss(() => { state.uids.INBOX!.push(3); state.uidValidity = 2n; });
+  assert.equal(w['pending'], 'all');
+  assert.equal((await folder(sent)).uidValidity, 1n, '留给下一轮按重建处理');
   assert.equal(state.held, null);
 });
 

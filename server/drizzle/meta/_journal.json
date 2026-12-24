@@ -232,6 +232,13 @@
       "when": 1798063203546,
       "tag": "0032_auto_sync_folders",
       "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1798140775740,
+      "tag": "0033_removed_messages",
+      "breakpoints": true
     }
   ]
 }
