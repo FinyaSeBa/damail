@@ -1,7 +1,7 @@
 /** 同步流程：批量标记更新、下载预取与字节上限、收件箱插队、Graph 并发下载 */
 import assert from 'node:assert/strict';
 import { after, before, beforeEach, test, type TestContext } from 'node:test';
-import { and, asc, eq } from 'drizzle-orm';
+import { and, asc, eq, isNotNull } from 'drizzle-orm';
 import type { ImapFlow } from 'imapflow';
 import { bus, type HubEvent } from '../src/lib/events.js';
 import { setup, type Env } from './helpers.js';
@@ -191,45 +191,118 @@ test('补下载漏报的邮件期间，收件箱有新邮件也先同步收件�
   assert.equal(state.held, null);
 });
 
-test('Graph：每页一次查重、最多 4 个并发下载、按顺序入库、页内重复只处理一次，429 后重试', async (t) => {
-  const { GraphWorker } = await import('../src/sync/graph-worker.js');
+test('同步归档期间插队的收件箱同步又发现有邮件移走时，标记不会丢，接着再同步一次', async (t) => {
+  const { client } = server({ INBOX: [1] });
+  const w = await worker();
+  await w['syncFolder'](client, await folder(inbox), true);
+  w['client'] = client;
+  let during = true;
+  const archived = t.mock.method(w as unknown as { syncArchived: () => Promise<void> }, 'syncArchived', async () => { w['archivedDue'] = during; });
+  w['archivedDue'] = true;
+  await w['syncInbox']();
+  assert.deepEqual([w['archivedDue'], w['pending']], [true, 'inbox']);
+  during = false;
+  w['pending'] = 'none';
+  await w['syncInbox']();
+  await w['syncInbox']();
+  assert.equal(archived.mock.callCount(), 2);
+  assert.deepEqual([w['archivedDue'], w['pending']], [false, 'none']);
+});
+
+async function graphAccount() {
   const { encryptSecret } = await import('../src/lib/crypto.js');
-  const { pool } = await import('../src/db/index.js');
   const { accounts, folders, messages } = env.schema;
+  const { accountId, folderId, uid } = env.messages.home;
   const [account] = await env.db.update(accounts).set({
     authType: 'oauth2', protocol: 'graph', provider: 'outlook',
     secretEnc: encryptSecret(JSON.stringify({ accessToken: 'test', expiresAt: Date.now() + 3600000 })),
-  }).where(eq(accounts.id, env.accounts.home.id)).returning();
-  const [f] = await env.db.update(folders).set({ remoteId: 'inbox', deltaLink: '/delta', lastUid: env.messages.home.uid }).where(eq(folders.id, env.messages.home.folderId)).returning();
+  }).where(eq(accounts.id, accountId)).returning();
+  await env.db.delete(messages).where(and(eq(messages.folderId, folderId), isNotNull(messages.remoteId)));
+  const [f] = await env.db.update(folders).set({ remoteId: 'inbox', deltaLink: '/delta', lastUid: uid }).where(eq(folders.id, folderId)).returning();
+  return { account: account!, f: f! };
+}
+function signal() {
+  let resolve = () => {};
+  const promise = new Promise<void>((r) => (resolve = r));
+  return { promise, resolve };
+}
+/** 等不到就继续，让断言报出实际的值，而不是一直卡住 */
+const within = (p: Promise<unknown>) => Promise.race([p, new Promise((r) => setTimeout(r, 5000).unref())]);
+
+test('Graph：每页一次查重、最多 4 个并发下载、按顺序入库、页内重复只处理一次，429 后重试', async (t) => {
+  const { GraphWorker } = await import('../src/sync/graph-worker.js');
+  const { pool } = await import('../src/db/index.js');
+  const { messages } = env.schema;
+  const { account, f } = await graphAccount();
   const ids = range(12).map((i) => `m${i}`);
   let active = 0;
   let peak = 0;
   let throttled = false;
   const fetched: string[] = [];
+  // 前几个请求等到 4 个都在途才返回，并发数不取决于数据库和机器的速度
+  const full = signal();
   t.mock.method(globalThis, 'fetch', async (url: string) => {
     if (!url.endsWith('/$value'))
       return Response.json({ value: [...ids.map((id) => ({ id })), { id: 'm2', isRead: true }, { id: 'm3', '@removed': { reason: 'deleted' } }], '@odata.deltaLink': '/next' });
     const id = url.split('/').at(-2)!;
+    peak = Math.max(peak, ++active);
+    if (active === 4) full.resolve();
+    await within(full.promise);
+    // 后开始的先返回
+    await new Promise((r) => setTimeout(r, 60 - Number(id.slice(1)) * 4));
+    active--;
     if (id === 'm5' && !throttled) {
       throttled = true;
       return new Response('', { status: 429, headers: { 'retry-after': '1' } });
     }
     fetched.push(id);
-    peak = Math.max(peak, ++active);
-    // 后开始的先返回
-    await new Promise((r) => setTimeout(r, 60 - Number(id.slice(1)) * 4));
-    active--;
     return new Response(source(id));
   });
   const query = t.mock.method(pool, 'query');
-  await new GraphWorker(account!.id)['syncFolder'](account!, f!);
+  await new GraphWorker(account.id)['syncFolder'](account, f);
   assert.equal(peak, 4);
   assert.equal(fetched.filter((id) => id === 'm3').length, 0);
   assert.equal(fetched.length, 11);
   const lookups = query.mock.calls.filter((c) => /^select .*"remote_id".* from "messages"/i.test(String((c.arguments[0] as { text?: string }).text)));
   assert.equal(lookups.length, 1);
-  const rows = await env.db.select().from(messages).where(eq(messages.folderId, f!.id)).orderBy(asc(messages.uid));
+  const rows = await env.db.select().from(messages).where(eq(messages.folderId, f.id)).orderBy(asc(messages.uid));
   assert.deepEqual(rows.flatMap((m) => (m.remoteId ? [m.remoteId] : [])), ['m1', 'm4', 'm5', 'm6', 'm7', 'm8', 'm9', 'm10', 'm11', 'm12', 'm2']);
   assert.equal(rows.find((m) => m.remoteId === 'm2')!.seen, true);
-  assert.equal((await folder(f!.id)).deltaLink, '/next');
+  assert.equal((await folder(f.id)).deltaLink, '/next');
+});
+
+test('Graph：提前下载的大邮件超过字节上限时中断，轮到它时再完整下载', async (t) => {
+  const { GraphWorker } = await import('../src/sync/graph-worker.js');
+  const { messages } = env.schema;
+  const { account, f } = await graphAccount();
+  const MB = 1024 * 1024;
+  const head = Buffer.from('Subject: big\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=a.bin\r\n\r\n');
+  const size = head.length + 20 * MB;
+  const stopped = signal();
+  let sent = 0;
+  const fetched: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (!url.endsWith('/$value')) return Response.json({ value: ['small', 'big', 'last'].map((id) => ({ id })), '@odata.deltaLink': '/next' });
+    const id = url.split('/').at(-2)!;
+    fetched.push(id);
+    // 第一封一直等到大邮件的预取被中断
+    if (id === 'small') await within(stopped.promise);
+    if (id !== 'big') return new Response(source(id));
+    const first = fetched.filter((x) => x === 'big').length === 1;
+    let part = 0;
+    return new Response(new ReadableStream<Uint8Array>({
+      pull(c) {
+        if (part > 20) return c.close();
+        c.enqueue(part++ ? new Uint8Array(MB).fill(97) : head);
+        if (first) sent++;
+      },
+      cancel: () => stopped.resolve(),
+    }, { highWaterMark: 0 }));
+  });
+  await new GraphWorker(account.id)['syncFolder'](account, f);
+  assert.deepEqual(fetched, ['small', 'big', 'last', 'big']);
+  assert.ok(sent <= 18, `到上限就停，实际收了 ${sent} 段`);
+  const rows = await env.db.select().from(messages).where(and(eq(messages.folderId, f.id), isNotNull(messages.remoteId))).orderBy(asc(messages.uid));
+  assert.deepEqual(rows.map((m) => [m.remoteId, m.truncated]), [['small', false], ['big', false], ['last', false]]);
+  assert.equal(rows[1]!.size, size);
 });

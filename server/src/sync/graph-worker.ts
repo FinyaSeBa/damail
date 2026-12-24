@@ -3,6 +3,7 @@ import { config, pollIntervalMsOf } from '../config.js';
 import { db } from '../db/index.js';
 import { accounts, folders, messages, type Account, type Folder } from '../db/schema.js';
 import { bus, newMessagesEvent } from '../lib/events.js';
+import { readAhead } from '../lib/read-ahead.js';
 import { readCapped } from '../lib/read-capped.js';
 import { ingestMessage } from '../services/ingest.js';
 import { isReauthRequired } from '../services/oauth.js';
@@ -20,6 +21,8 @@ const INBOX_POLL_MS = 60_000;
 const HOT_FOLDERS = ['\\Inbox', '\\Junk'];
 // 同时下载的邮件原文数；Graph 对单个邮箱的并发请求上限是 4
 const DOWNLOADS = 4;
+/** 提前下载、还没入库的原文合计上限，和 IMAP 的 BATCH_BYTES 一样。加上正在等的那一封，下载的原文最多约 maxMessageBytes + 16 MB */
+const AHEAD_BYTES = 16 * 1024 * 1024;
 
 const WELL_KNOWN: Record<string, string> = {
   inbox: '\\Inbox',
@@ -48,26 +51,6 @@ function dedupe(items: DeltaItem[]) {
     byId.set(item.id, prev && !prev['@removed'] && !item['@removed'] ? { ...prev, ...item } : item);
   }
   return [...byId.values()];
-}
-
-/** 按顺序取结果，同时最多有 width 个在加载或等待取走 */
-function readAhead<T, R>(items: T[], width: number, load: (item: T) => Promise<R>) {
-  const started: Array<Promise<R> | null> = [];
-  let taken = 0;
-  return {
-    next(): Promise<R> {
-      while (started.length < Math.min(items.length, taken + width)) {
-        const p = load(items[started.length]!);
-        p.catch(() => {});
-        started.push(p);
-      }
-      const p = started[taken]!;
-      started[taken++] = null;
-      return p;
-    },
-    /** 中途退出时等在途的请求结束 */
-    settle: () => Promise.allSettled(started.slice(taken)),
-  };
 }
 
 /** Graph 的已读、旗标对应到 IMAP 标记，本地数据结构和 IMAP 账户一致 */
@@ -290,10 +273,11 @@ export class GraphWorker {
       const downloads = readAhead(
         items.filter((i) => !i['@removed'] && !byRemoteId.has(i.id)),
         DOWNLOADS,
-        async (item) => {
+        AHEAD_BYTES,
+        async (item, keep) => {
           const res = await graphFetch(account, `/me/messages/${item.id}/$value`, { timeoutMs: 300_000, via });
           // 边下载边计数，超过上限立即中断：不能先把整封读进内存再判断大小
-          return readCapped(res, config.maxMessageBytes);
+          return readCapped(res, config.maxMessageBytes, keep);
         },
       );
       try {

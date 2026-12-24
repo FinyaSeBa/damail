@@ -272,8 +272,7 @@ export class AccountWorker {
     for (const folder of enabled) {
       await this.syncFolder(client, folder, true);
     }
-    await this.syncArchived(client);
-    this.archivedDue = false;
+    await this.syncArchivedDue(client);
     await this.selectInbox(client);
   }
 
@@ -284,11 +283,17 @@ export class AccountWorker {
     });
     const removed = inbox?.syncEnabled ? await this.syncFolder(client, inbox, true) : 0;
     // 收件箱里少了邮件，可能是在别处归档了，不用等下一轮全量同步
-    if (removed || this.archivedDue) await this.syncArchived(client);
-    this.archivedDue = false;
+    if (removed || this.archivedDue) await this.syncArchivedDue(client);
     const junk = await this.junkWithNewMail(client);
     if (junk) await this.syncFolder(client, junk, false);
     await this.selectInbox(client);
+  }
+
+  /** 标记要在同步之前清：同步归档期间也会让收件箱插队，那时又发现有邮件移走的话，接着再排一次，不用等下一轮 */
+  private async syncArchivedDue(client: ImapFlow) {
+    this.archivedDue = false;
+    await this.syncArchived(client);
+    if (this.archivedDue) this.requestSync('inbox');
   }
 
   /** 垃圾邮件有新邮件时才排一次收件箱同步（会顺带同步垃圾邮件），没变化不切换「同步中」 */
