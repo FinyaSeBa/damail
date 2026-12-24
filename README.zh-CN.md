@@ -9,7 +9,7 @@
 开源、自托管的多邮箱聚合服务：把你名下的所有邮箱同步到一处，加上 AI 分析与自动化，<br />
 再通过 MCP 和 REST API，按权限、可审计地交给 AI Agent 使用。
 
-<sub>名字读作「哒咩」（日语 だめ，“不行”）：没有你点头（逐封批准，或亲手授予 <code>send</code> 权限），Agent 一封信也发不出去。</sub>
+<sub>DaMail，就是「大邮箱」：你的所有邮箱，都装进这一个。</sub>
 
 [![Release](https://img.shields.io/github/v/release/gopkg-dev/damail?sort=semver&color=1677ff)](https://github.com/gopkg-dev/damail/releases)
 [![Build](https://img.shields.io/github/actions/workflow/status/gopkg-dev/damail/release.yml?label=build)](https://github.com/gopkg-dev/damail/actions/workflows/release.yml)

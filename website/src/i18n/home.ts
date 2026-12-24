@@ -205,7 +205,7 @@ const zh = {
         ['读取会话', '王芳 · 3 封', 'ok'],
         ['创建草稿', '回复王芳', 'ok'],
         ['提交发送审批', '等你批准', 'wait'],
-        ['发送草稿', '哒咩！没有发信权限', 'no'],
+        ['发送草稿', '已拦截：没有发信权限', 'no'],
       ] as [string, string, 'ok' | 'wait' | 'no'][],
     },
     approve: {
@@ -472,7 +472,7 @@ const en: typeof zh = {
         ['Read thread', 'Emma · 3 emails', 'ok'],
         ['Create draft', 'Reply to Emma', 'ok'],
         ['Submit for approval', 'Waiting for you', 'wait'],
-        ['Send draft', 'Dame! No send permission', 'no'],
+        ['Send draft', 'Blocked: no send permission', 'no'],
       ],
     },
     approve: {
