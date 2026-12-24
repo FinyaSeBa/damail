@@ -1,11 +1,11 @@
 import { eq } from 'drizzle-orm';
-import type { MailboxObject } from 'imapflow';
 import { db } from '../db/index.js';
 import { accounts, folders, messages, type Message } from '../db/schema.js';
 import { graphFetch } from '../sync/graph.js';
 import { createImapClient } from '../sync/imap.js';
+import { sameUids } from '../sync/imap-writer.js';
 import { L } from '../i18n/index.js';
-import { ActionError } from './actions.js';
+import { ActionError, folderRebuilt } from './actions.js';
 import { restoreMessageContent } from './ingest.js';
 import { accountCredentials } from './oauth.js';
 import { proxyUrlById } from './proxy.js';
@@ -65,8 +65,7 @@ async function fetchSource(message: Message): Promise<Buffer> {
     await client.connect();
     const lock = await client.getMailboxLock(folder.path, { readOnly: true });
     try {
-      if (folder.uidValidity !== null && folder.uidValidity !== (client.mailbox as MailboxObject).uidValidity)
-        throw new ActionError(L('文件夹标识已变化，请重新同步邮箱', 'The mailbox UIDVALIDITY changed; sync the mailbox again'), 409);
+      if (!sameUids(folder, client)) throw new ActionError(await folderRebuilt(account.id), 409);
       const fetched = await client.fetchOne(message.uid, { uid: true, source: true }, { uid: true });
       if (!fetched || fetched.uid !== message.uid || !fetched.source)
         throw new ActionError(L('原始邮件已移动或删除，请重新同步', 'The original message was moved or deleted; sync the mailbox again'), 404);

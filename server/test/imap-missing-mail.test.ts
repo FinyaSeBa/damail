@@ -194,13 +194,13 @@ test('移动和彻底删除：服务器没完成的保留在本地，也不算�
   const { closeImapWriters } = await import('../src/sync/imap-writer.js');
   const { accounts, folders } = env.schema;
   await env.db.update(accounts).set({ secretEnc: encryptSecret('x') }).where(eq(accounts.id, env.accounts.work.id));
-  const [trash] = await env.db.insert(folders).values({ accountId: env.accounts.work.id, path: 'Trash', name: 'Trash', specialUse: '\\Trash', syncEnabled: true }).returning();
+  const [trash] = await env.db.insert(folders).values({ accountId: env.accounts.work.id, path: 'Trash', name: 'Trash', specialUse: '\\Trash', syncEnabled: true, uidValidity: 9n }).returning();
   let move: unknown = false;
   let left: number[] = [];
   let del = false;
   const proto = ImapFlow.prototype as any;
   t.mock.method(proto, 'connect', async function (this: any) { this.usable = true; });
-  t.mock.method(proto, 'getMailboxLock', async () => ({ release() {} }));
+  t.mock.method(proto, 'getMailboxLock', async function (this: any, path: string) { this.mailbox = { path, uidValidity: path === 'Trash' ? 9n : 1n }; return { release() {} }; });
   t.mock.method(proto, 'messageMove', async () => move);
   t.mock.method(proto, 'messageDelete', async () => del);
   t.mock.method(proto, 'search', async () => left);
