@@ -18,17 +18,21 @@ let dropped: string | null = null;
 const raw = (m: Mail) =>
   Buffer.from(`From: a@example.com\r\n${m.id ? `Message-ID: <${m.id}@example.com>\r\n` : ''}Date: ${new Date(Date.now() - (m.days ?? 1) * DAY).toUTCString()}\r\nSubject: ${m.id} ${m.size ?? ''}\r\n\r\nhi`);
 let path = '';
-const client = {
-  get mailbox() {
-    const box = server[path]!;
-    return { path, exists: box.mails.length, uidValidity: box.uidValidity, uidNext: Math.max(0, ...box.mails.map((m) => m.uid)) + 1 };
-  },
+/** 和真的一样，选中后看到的 UIDVALIDITY 不会变，要重新打开才更新 */
+const open = (p: string) => {
+  const box = server[p]!;
+  path = p;
+  client.mailbox = { path, exists: box.mails.length, uidValidity: box.uidValidity, uidNext: Math.max(0, ...box.mails.map((m) => m.uid)) + 1 };
+};
+const mock = {
+  mailbox: false as unknown,
+  mailboxOpen: async (p: string) => open(p),
   capabilities: new Map(),
   list: async () => Object.keys(server).map((p) => ({ path: p, name: p.split('/').at(-1)!, parent: p.split('/').slice(0, -1), delimiter: '/', flags: new Set() })),
   status: async () => ({}),
   getMailboxLock: async (p: string) => {
     if (p === dropped) throw new Error('连接断开');
-    path = p;
+    if (path !== p) open(p);
     return { release() {} };
   },
   search: async (q: { uid?: string; since?: Date; header?: Record<string, string> }) => {
@@ -51,7 +55,10 @@ const client = {
       source: raw(m),
     }));
   },
-} as unknown as ImapFlow;
+};
+const client = mock as unknown as Omit<ImapFlow, 'mailbox'> & { mailbox: unknown } as ImapFlow & { mailbox: any };
+/** 换成新连接：没有选中任何文件夹 */
+const reconnect = () => { path = ''; client.mailbox = false; };
 
 const folders = () => env.db.query.folders.findMany({ where: eq(env.schema.folders.accountId, env.accounts.work.id) });
 const folder = async (p: string) => (await folders()).find((f) => f.path === p)!;
@@ -67,6 +74,7 @@ async function sync(p: string, days = 90) {
   const { AccountWorker } = await import('../src/sync/account-worker.js');
   const w = new AccountWorker(env.accounts.work.id);
   w['syncDays'] = days;
+  reconnect();
   await w['refreshFolders'](client);
   await env.db.update(env.schema.folders).set({ syncEnabled: true }).where(eq(env.schema.folders.id, (await folder(p)).id));
   await w['syncFolder'](client, await folder(p), true);
@@ -173,4 +181,21 @@ test('重复的 Message-ID 分不清是哪一封，都重新下载；没有 Mess
     [mail(21, 'a@x'), mail(22, 'dup@x'), mail(23, 'dup@x'), mail(24, null)],
   );
   assert.deepEqual(res, { same: [{ id: 10, uid: 21 }], reload: [{ id: 20, uid: 22 }, { id: 30, uid: 23 }] });
+});
+
+test('收件箱一直选中着时被重建：下一次全量同步能发现', async () => {
+  // 测试库自带的邮件占着同样的 UID
+  await env.db.delete(env.schema.messages).where(eq(env.schema.messages.folderId, (await folder('INBOX')).id));
+  await env.db.update(env.schema.folders).set({ uidValidity: null, lastUid: 0, totalCount: 0 }).where(eq(env.schema.folders.id, (await folder('INBOX')).id));
+  server.INBOX = { uidValidity: 1n, mails: [{ uid: 1, id: 'in-old', days: 700 }, { uid: 2, id: 'in-new' }] };
+  await sync('INBOX', 0);
+  const before = await local('INBOX');
+  const { AccountWorker } = await import('../src/sync/account-worker.js');
+  const w = new AccountWorker(env.accounts.work.id);
+  w['client'] = client;
+  await w['selectInbox'](client);
+  server.INBOX = { uidValidity: 2n, mails: [{ uid: 1, id: 'in-new' }, { uid: 2, id: 'in-old', days: 700 }] };
+  await w['syncAll']();
+  assert.equal((await folder('INBOX')).uidValidity, 2n);
+  assert.deepEqual((await local('INBOX')).map((m) => [m.id, m.uid]), [[before[1]!.id, 1], [before[0]!.id, 2]]);
 });

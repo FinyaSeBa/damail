@@ -267,6 +267,8 @@ export class AccountWorker {
 
   private async syncAll() {
     const client = this.client!;
+    // 收件箱平时一直选中着，getMailboxLock 不会重新打开它，服务器重建了也看不到新的 UIDVALIDITY
+    if (client.mailbox && client.mailbox.path === this.inboxPath) await client.mailboxOpen(this.inboxPath, { readOnly: true });
     const list = await this.refreshFolders(client);
     // 收件箱排第一：新邮件最先到，之后回溯其他文件夹时插队同步收件箱只需做增量
     const enabled = list.filter((f) => f.syncEnabled).sort((a, b) => Number(b.path === this.inboxPath) - Number(a.path === this.inboxPath));
