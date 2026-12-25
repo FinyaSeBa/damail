@@ -174,7 +174,8 @@ test('在 DaMail 归档和移回收件箱时本地直接跟上；从「所有邮
     return { uidMap: new Map((Array.isArray(range) ? range : [range]).map((u) => [Number(u), next++])) };
   };
   t.mock.method(proto, 'connect', async function (this: any) { this.usable = true; });
-  t.mock.method(proto, 'getMailboxLock', async () => ({ release() {} }));
+  // 两个文件夹都还没同步过，服务器也没给 UIDVALIDITY
+  t.mock.method(proto, 'getMailboxLock', async function (this: any, path: string) { this.mailbox = { path }; return { release() {} }; });
   t.mock.method(proto, 'messageMove', act('move'));
   t.mock.method(proto, 'messageCopy', act('copy'));
   t.mock.method(proto, 'logout', async () => {});

@@ -2,7 +2,7 @@ import { and, eq, gte, inArray, notInArray, sql } from 'drizzle-orm';
 import type { FetchMessageObject, ImapFlow, MailboxLockObject, MailboxObject } from 'imapflow';
 import { config, pollIntervalMsOf } from '../config.js';
 import { db } from '../db/index.js';
-import { accounts, folders, messages, removedMessages, type Folder, type RemovedMessage } from '../db/schema.js';
+import { accounts, folders, messages, type Folder, type RemovedMessage } from '../db/schema.js';
 import { accountCredentials, isReauthRequired } from '../services/oauth.js';
 import { proxyUrlById } from '../services/proxy.js';
 import { bus, newMessagesEvent } from '../lib/events.js';
@@ -10,6 +10,7 @@ import { ingestBatch } from '../services/ingest.js';
 import { removedIn, removeMissing } from '../services/removed-messages.js';
 import { isRecentMessage } from '../services/pipeline.js';
 import { movedSince, moveMark } from '../lib/moving.js';
+import { followRenames, rebindFolder, scanFolder } from './rebind.js';
 import { createImapClient, describeImapError, fillSpecialUse } from './imap.js';
 import { arrivalPolicy, autoSyncFolders, type SyncPhase, isGmailAllMail, newFolderSync, refreshUnread, StatusReporter } from './status.js';
 import { L } from '../i18n/index.js';
@@ -266,6 +267,8 @@ export class AccountWorker {
 
   private async syncAll() {
     const client = this.client!;
+    // 收件箱平时一直选中着，getMailboxLock 不会重新打开它，服务器重建了也看不到新的 UIDVALIDITY
+    if (client.mailbox && client.mailbox.path === this.inboxPath) await client.mailboxOpen(this.inboxPath, { readOnly: true });
     const list = await this.refreshFolders(client);
     // 收件箱排第一：新邮件最先到，之后回溯其他文件夹时插队同步收件箱只需做增量
     const enabled = list.filter((f) => f.syncEnabled).sort((a, b) => Number(b.path === this.inboxPath) - Number(a.path === this.inboxPath));
@@ -334,6 +337,7 @@ export class AccountWorker {
     const inbox = listed.find((f) => f.specialUse === '\\Inbox' || f.path.toUpperCase() === 'INBOX');
     if (inbox) this.inboxPath = inbox.path;
 
+    await followRenames(client, this.accountId, listed);
     const auto = await autoSyncFolders(this.accountId);
     for (const f of listed) {
       await db
@@ -381,13 +385,10 @@ export class AccountWorker {
         if (lastUid !== 0 || folder.totalCount === 0) phase = 'incremental';
       } else if (folder.uidValidity !== null) {
         phase = 'reset';
-        // UIDVALIDITY 变化：服务器重建了文件夹，本地缓存全部作废
-        await db.delete(messages).where(eq(messages.folderId, folder.id));
-        await db.delete(removedMessages).where(eq(removedMessages.folderId, folder.id));
-        this.skippedUids.delete(folder.id);
         lastUid = 0;
         modseq = null;
       }
+      await this.adoptUids(client, folder, mb);
 
       let maxUid = lastUid;
       if (mb.exists > 0) {
@@ -405,7 +406,9 @@ export class AccountWorker {
           uids = uids.filter((u) => u > lastUid);
         }
         const started = Date.now();
-        const done = await this.downloadNew(client, sel, folder, uids, phase, Math.max(lastUid, (uidNext ?? 1) - 1));
+        // 重建时认出、但要重新下载的邮件，沿用原来的 ID
+        const before = phase === 'incremental' ? undefined : await removedIn(folder.id);
+        const done = await this.downloadNew(client, sel, folder, uids, phase, Math.max(lastUid, (uidNext ?? 1) - 1), before);
         if (sel.invalid) {
           this.requestSync('all');
           return removed;
@@ -458,6 +461,28 @@ export class AccountWorker {
   }
 
   /**
+   * 下载之前就记下 UIDVALIDITY，写操作靠它确认本地的 UID 还对得上（见 withImapFolder）。
+   * 服务器重建了文件夹时，还在服务器上的邮件换上新 UID，其余清掉（见 rebindFolder），旧 UID 不会配上新的 UIDVALIDITY。
+   * 同时记下服务器上的邮件数：lastUid 为 0 而邮件数不为 0，表示首次同步还没完成
+   */
+  private async adoptUids(client: ImapFlow, folder: Folder, mb: MailboxObject) {
+    if (folder.uidValidity === mb.uidValidity) return;
+    const state = { uidValidity: mb.uidValidity, totalCount: mb.exists };
+    if (folder.uidValidity === null) {
+      await db.update(folders).set(state).where(eq(folders.id, folder.id));
+      return;
+    }
+    const local = await db.$count(messages, eq(messages.folderId, folder.id));
+    const server = local && mb.exists ? await scanFolder(client) : [];
+    if (!server) throw new Error(L('文件夹重建后搜索失败', 'Search failed after the folder was rebuilt'));
+    const kept = await rebindFolder(folder, server, { ...state, lastUid: 0, highestModseq: null });
+    this.skippedUids.delete(folder.id);
+    await this.applyFlags(folder.id, server);
+    console.log(`[sync:${this.accountId}] ${folder.path}: 文件夹重建或改名过，本地 ${local} 封中直接保留 ${kept} 封`);
+    bus.publish({ type: 'messages.updated', accountId: this.accountId, folderId: folder.id });
+  }
+
+  /**
    * Gmail 只同步已归档的邮件，不下载整个「所有邮件」。邮件归档时在「所有邮件」里 UID 不变，按 UID 增量发现不了，
    * 所以每次都向服务器搜索。不改 lastUid，以后开启整个文件夹的同步时照常从头补齐
    */
@@ -471,7 +496,7 @@ export class AccountWorker {
       let mb = sel.mb;
       const highestModseq = mb.highestModseq ?? null;
       const rebuilt = folder.uidValidity !== null && folder.uidValidity !== mb.uidValidity;
-      if (rebuilt) await db.delete(messages).where(eq(messages.folderId, folder.id));
+      await this.adoptUids(client, folder, mb);
 
       const since = this.syncDays === 0 ? {} : { since: new Date(Date.now() - this.syncDays * 86400_000) };
       const uids = await client.search({ gmraw: ARCHIVED_QUERY, ...since }, { uid: true });
@@ -482,7 +507,7 @@ export class AccountWorker {
       const local = await db.select({ uid: messages.uid }).from(messages).where(eq(messages.folderId, folder.id));
       const have = new Set(local.map((r) => r.uid));
       const missing = uids.filter((u) => !have.has(u));
-      if (!(await this.downloadNew(client, sel, folder, missing, 'incremental', 0))) return;
+      if (!(await this.downloadNew(client, sel, folder, missing, 'incremental', 0, rebuilt ? await removedIn(folder.id) : undefined))) return;
       mb = sel.mb;
 
       if (have.size && !rebuilt) await this.syncFlags(client, folder, mb, folder.highestModseq);
@@ -491,7 +516,6 @@ export class AccountWorker {
         .update(folders)
         .set({
           uidValidity: mb.uidValidity,
-          ...(rebuilt ? { lastUid: 0 } : {}),
           highestModseq,
           totalCount: mb.exists,
           lastSyncAt: new Date(),
@@ -601,8 +625,8 @@ export class AccountWorker {
     const inbox = await db.query.folders.findFirst({
       where: and(eq(folders.accountId, this.accountId), eq(folders.path, this.inboxPath)),
     });
-    // 还没首次同步过的收件箱不在这里做回溯
-    if (!inbox?.syncEnabled || inbox.uidValidity === null) return true;
+    // 首次同步还没完成的收件箱不在这里做回溯
+    if (!inbox?.syncEnabled || inbox.uidValidity === null || (inbox.lastUid === 0 && inbox.totalCount > 0)) return true;
     if (!this.inboxDirty) {
       const st = await client.status(inbox.path, { uidNext: true });
       if (!st || st.uidNext === undefined || st.uidNext === this.inboxUidNext) return true;

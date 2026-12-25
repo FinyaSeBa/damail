@@ -5,7 +5,7 @@ import { ActionError } from '../lib/action-error.js';
 import { bus } from '../lib/events.js';
 import { whileMoving } from '../lib/moving.js';
 import { graphBatch, type BatchItem } from '../sync/graph.js';
-import { withImapWriter } from '../sync/imap-writer.js';
+import { withImapFolder } from '../sync/imap-writer.js';
 import { isGmailAllMail, nextUid, refreshUnread } from '../sync/status.js';
 import type { Scope } from './mail.js';
 import { L } from '../i18n/index.js';
@@ -22,8 +22,8 @@ const FLAG_NAMES: Array<[keyof FlagPatch, string]> = [
 ];
 const CHUNK = 500;
 
-type Target = { id: number; accountId: number; folderId: number; uid: number; remoteId: string | null; path: string; specialUse: string | null; protocol: string };
-type Group = { accountId: number; folderId: number; path: string; specialUse: string | null; graph: boolean; rows: Target[] };
+type Target = { id: number; accountId: number; folderId: number; uid: number; remoteId: string | null; path: string; uidValidity: bigint | null; specialUse: string | null; protocol: string };
+type Group = { accountId: number; folderId: number; path: string; uidValidity: bigint | null; specialUse: string | null; graph: boolean; rows: Target[] };
 
 async function loadGroups(scope: Scope, ids: number[]): Promise<Group[]> {
   if (!ids.length) return [];
@@ -35,6 +35,8 @@ async function loadGroups(scope: Scope, ids: number[]): Promise<Group[]> {
       uid: messages.uid,
       remoteId: messages.remoteId,
       path: folders.path,
+      // 和 UID 一起读出，保证两者对应
+      uidValidity: folders.uidValidity,
       specialUse: folders.specialUse,
       protocol: accounts.protocol,
     })
@@ -48,7 +50,7 @@ async function loadGroups(scope: Scope, ids: number[]): Promise<Group[]> {
   const groups = new Map<number, Group>();
   for (const r of rows) {
     let g = groups.get(r.folderId);
-    if (!g) groups.set(r.folderId, (g = { accountId: r.accountId, folderId: r.folderId, path: r.path, specialUse: r.specialUse, graph: r.protocol === 'graph', rows: [] }));
+    if (!g) groups.set(r.folderId, (g = { accountId: r.accountId, folderId: r.folderId, path: r.path, uidValidity: r.uidValidity, specialUse: r.specialUse, graph: r.protocol === 'graph', rows: [] }));
     g.rows.push(r);
   }
   return [...groups.values()];
@@ -86,6 +88,14 @@ async function graphEach(g: Group, request: (remoteId: string) => BatchItem) {
 const imapRejected = (n: number) =>
   L(`邮箱服务器没有完成 ${n} 封邮件的操作，这些邮件保持不变，请稍后重试`, `The mail server did not complete the operation on ${n} messages; they were left unchanged. Try again later`);
 
+/** 文件夹已在服务器上重建，本地的 UID 不能再用：不做任何操作，触发重新同步 */
+export async function folderRebuilt(accountId: number): Promise<string> {
+  // 同步引擎最终也依赖这个文件，用到时再加载
+  const { syncEngine } = await import('../sync/engine.js');
+  syncEngine.resync(accountId);
+  return L('文件夹在邮箱服务器上已重建，本次没有操作这些邮件，请在它重新同步后再试', 'This folder was rebuilt on the mail server, so its messages were left untouched. Try again after it has synced');
+}
+
 /** 未读数写好之后再通知前端，否则前端可能读到旧的数字 */
 function publishUpdated(groups: Group[]) {
   for (const g of groups) bus.publish({ type: 'messages.updated', accountId: g.accountId, folderId: g.folderId });
@@ -112,18 +122,25 @@ export async function setFlags(scope: Scope, ids: number[], patch: FlagPatch) {
         rows = res.ok;
         error ??= res.error;
       }
-    } else
-      await withImapWriter(g.accountId, async (client) => {
-        const lock = await client.getMailboxLock(g.path);
-        try {
-          for (const part of chunks(g.rows.map((r) => r.uid))) {
-            if (add.length) await client.messageFlagsAdd(part, add, { uid: true });
-            if (remove.length) await client.messageFlagsRemove(part, remove, { uid: true });
-          }
-        } finally {
-          lock.release();
+    } else {
+      const done: Target[] = [];
+      const ok = await withImapFolder(g.accountId, g, async (client) => {
+        for (const part of chunks(g.rows)) {
+          const uids = part.map((r) => r.uid);
+          // 服务器拒绝、或文件夹不支持这个标记时 imapflow 返回 false，不抛错
+          const added = !add.length || (await client.messageFlagsAdd(uids, add, { uid: true }));
+          const removed = !remove.length || (await client.messageFlagsRemove(uids, remove, { uid: true }));
+          // 有的服务器不支持「已回复」，和 Graph 一样只在本地记录
+          if ((added && removed) || (patch.seen === undefined && patch.flagged === undefined)) done.push(...part);
         }
       });
+      if (!ok) {
+        error ??= await folderRebuilt(g.accountId);
+        continue;
+      }
+      if (done.length < g.rows.length) error ??= imapRejected(g.rows.length - done.length);
+      rows = done;
+    }
     if (!rows.length) continue;
     const rowIds = rows.map((r) => r.id);
     await db
@@ -198,27 +215,26 @@ async function moveNow(scope: Scope, ids: number[], target: MoveTarget) {
     const failed = new Set<number>();
     // Gmail 的「所有邮件」包含全部邮件，移到收件箱或标签其实是加标签，用复制，不会动到原件
     const addLabel = isGmailAllMail(g) && dest.specialUse !== '\\Trash' && dest.specialUse !== '\\Junk';
-    await withImapWriter(g.accountId, async (client) => {
-      const lock = await client.getMailboxLock(g.path);
-      try {
-        for (const part of chunks(g.rows.map((r) => r.uid))) {
-          const res = await (addLabel ? client.messageCopy(part, dest.path, { uid: true }) : client.messageMove(part, dest.path, { uid: true }));
-          // 服务器拒绝时 imapflow 返回 false，不抛错
-          if (!res) {
-            for (const uid of part) failed.add(uid);
-            continue;
-          }
-          for (const [from, to] of res.uidMap ?? []) uidMap.set(from, to);
-          // 服务器说成功、却没给出新 UID 的，看原文件夹里还在不在：还在就是没移走
-          const unsure = addLabel ? [] : part.filter((uid) => !uidMap.has(uid));
-          if (!unsure.length) continue;
-          const left = await client.search({ uid: unsure.join(',') }, { uid: true });
-          for (const uid of left || []) if (unsure.includes(uid)) failed.add(uid);
+    const ok = await withImapFolder(g.accountId, g, async (client) => {
+      for (const part of chunks(g.rows.map((r) => r.uid))) {
+        const res = await (addLabel ? client.messageCopy(part, dest.path, { uid: true }) : client.messageMove(part, dest.path, { uid: true }));
+        // 服务器拒绝时 imapflow 返回 false，不抛错
+        if (!res) {
+          for (const uid of part) failed.add(uid);
+          continue;
         }
-      } finally {
-        lock.release();
+        for (const [from, to] of res.uidMap ?? []) uidMap.set(from, to);
+        // 服务器说成功、却没给出新 UID 的，看原文件夹里还在不在：还在就是没移走
+        const unsure = addLabel ? [] : part.filter((uid) => !uidMap.has(uid));
+        if (!unsure.length) continue;
+        const left = await client.search({ uid: unsure.join(',') }, { uid: true });
+        for (const uid of left || []) if (unsure.includes(uid)) failed.add(uid);
       }
     });
+    if (!ok) {
+      error ??= await folderRebuilt(g.accountId);
+      continue;
+    }
 
     const done = g.rows.filter((r) => !failed.has(r.uid));
     if (failed.size) error ??= imapRejected(failed.size);
@@ -270,15 +286,14 @@ export async function deleteMessages(scope: Scope, ids: number[]) {
       continue;
     }
     const done: Target[] = [];
-    await withImapWriter(g.accountId, async (client) => {
-      const lock = await client.getMailboxLock(g.path);
-      try {
-        // 服务器拒绝时 imapflow 返回 false，不抛错
-        for (const part of chunks(g.rows)) if (await client.messageDelete(part.map((r) => r.uid), { uid: true })) done.push(...part);
-      } finally {
-        lock.release();
-      }
+    const ok = await withImapFolder(g.accountId, g, async (client) => {
+      // 服务器拒绝时 imapflow 返回 false，不抛错
+      for (const part of chunks(g.rows)) if (await client.messageDelete(part.map((r) => r.uid), { uid: true })) done.push(...part);
     });
+    if (!ok) {
+      error ??= await folderRebuilt(g.accountId);
+      continue;
+    }
     if (done.length < g.rows.length) error ??= imapRejected(g.rows.length - done.length);
     if (done.length) await db.delete(messages).where(inArray(messages.id, done.map((r) => r.id)));
     deleted += done.length;

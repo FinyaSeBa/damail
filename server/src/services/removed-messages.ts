@@ -19,8 +19,8 @@ export const REMOVED_KEEP_MS = 7 * 86400_000;
 const KEPT_TABLES = ['message_insights', 'message_security', 'message_labels'] as const;
 
 /** 移除本地邮件并留下恢复用的记录，返回移除的数量 */
-export async function removeMissing(gone: SQL): Promise<number> {
-  return db.transaction(async (tx) => {
+export async function removeMissing(gone: SQL, conn: Tx | typeof db = db): Promise<number> {
+  return conn.transaction(async (tx) => {
     // 先锁定，免得留了记录、邮件却刚好被移到别的文件夹
     const ids = (await tx.select({ id: messages.id }).from(messages).where(gone).for('update')).map((r) => r.id);
     if (!ids.length) return 0;
